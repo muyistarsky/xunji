@@ -43,7 +43,7 @@
 
 ### 方式一：Windows 便携版（推荐）
 
-1. 下载 `XuJi-Callgraph-Review-<版本>.exe`（或按下方「开发与构建」自行打包）。
+1. 从 [Releases](https://github.com/muyistarsky/xunji/releases/latest) 下载 `XuJi-Callgraph-Review-<版本>.exe`（或按下方「开发与构建」自行打包）。
 2. 双击启动，进入「选择仓库，开始审查」页。
 3. 选择仓库（输入路径或点「选择文件夹…」），工具会读取分支列表并给出默认选择：`changed` 为当前分支，`base` 优先 `main` / `master` / `develop` 等主干；可以随时在下拉框里改选或点中间按钮对调。
 4. 点击「开始分析」，完成后自动进入审查视图。顶栏的「切换仓库」可随时回到选择页；「最近分析」会记住历史仓库与分支组合。
