@@ -1,0 +1,920 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { hashOf, sha256Hex } from './canonical.js';
+import { appendCliOverrides, configHash, ConfigError, loadConfig } from './config.js';
+import { buildDiffArtifacts } from './diff.js';
+import {
+  findRepoRoot,
+  getDiffHunks,
+  getRepoDisplayName,
+  listChangedFiles,
+  readJavaSnapshot,
+  resolveRange,
+  shortSha,
+  writeSnapshotCache,
+  type ChangedFile,
+  type DiffHunk,
+  type SnapshotFile,
+} from './git.js';
+import { buildSnapshotGraph, maxConfidence, type SnapshotGraph } from './java/adapter.js';
+import { JAVA_GRAMMAR_VERSION, parseJavaFile } from './java/parse.js';
+import type { ParsedJavaFile, ParsedMethod, ParsedType } from './java/model.js';
+import { matchMethods, type MatchResult, type MethodPair } from './matcher.js';
+import { computeCyclicScc } from './scc.js';
+import type {
+  AnalysisBundle,
+  CallEdge,
+  CallEvidence,
+  ChangeObject,
+  Confidence,
+  Diagnostic,
+  DiffLine,
+  EffectiveConfig,
+  MethodNode,
+  SnapshotMethod,
+  UnifiedLine,
+} from './types.js';
+
+export const TOOL_VERSION = '0.1.0';
+
+export interface AnalyzeOptions {
+  repo: string;
+  range: string;
+  configPath?: string;
+  cliOverrides?: { excludeUpstreamGlobs?: string[]; excludeChangedGlobs?: string[] };
+  onProgress?: (stage: string) => void;
+}
+
+export interface AnalyzeResult {
+  bundle: AnalysisBundle;
+  config: EffectiveConfig;
+  configSource: 'file' | 'default';
+  configPath: string;
+  repoRoot: string;
+  gitDir: string;
+}
+
+interface LineLookupEntry {
+  nodeId: string;
+  localId: string;
+  startLine: number;
+  endLine: number;
+}
+
+interface FragmentDraft {
+  path: string;
+  oldPath?: string;
+  oldStart: number;
+  oldCodes: string[];
+  newStart: number;
+  newCodes: string[];
+  hunkIndex: number;
+}
+
+interface Stats {
+  add: number;
+  del: number;
+}
+
+export function analyze(options: AnalyzeOptions): AnalyzeResult {
+  const progress = options.onProgress ?? (() => {});
+  const repoRoot = path.resolve(options.repo);
+  const configPath = options.configPath ?? '.review-graph.yml';
+  const loaded = loadConfig(repoRoot, configPath);
+  let config = loaded.config;
+  const configSource: 'file' | 'default' = loaded.source;
+  if (options.cliOverrides) config = appendCliOverrides(config, options.cliOverrides);
+  const configHashValue = configHash(config);
+
+  progress('解析 commit range');
+  const range = resolveRange(repoRoot, options.range);
+  progress('读取变更文件与 diff');
+  const changedFiles = listChangedFiles(repoRoot, range.base, range.head);
+  const renames = new Map<string, string>();
+  for (const cf of changedFiles) {
+    if ((cf.status === 'R' || cf.status === 'C') && cf.oldPath) renames.set(cf.oldPath, cf.newPath);
+  }
+  const hunksByFile = getDiffHunks(repoRoot, range.base, range.head);
+  const repoName = getRepoDisplayName(repoRoot);
+
+  progress('读取快照并解析 Java 文件');
+  const baseRaw = readJavaSnapshot(repoRoot, range.base);
+  const headRaw = readJavaSnapshot(repoRoot, range.head);
+  writeSnapshotCache(repoRoot, range.base, baseRaw);
+  writeSnapshotCache(repoRoot, range.head, headRaw);
+
+  const parseCache = new Map<string, ParsedJavaFile>();
+  const parseAll = (files: SnapshotFile[]): ParsedJavaFile[] =>
+    files.map((f) => {
+      const key = `${f.path}\u0000${f.blobOid}`;
+      const cached = parseCache.get(key);
+      if (cached) return cached;
+      const parsed = parseJavaFile(f.path, f.content);
+      parseCache.set(key, parsed);
+      return parsed;
+    });
+  const baseFiles = parseAll(baseRaw);
+  const headFiles = parseAll(headRaw);
+
+  progress('构建双快照调用图');
+  const baseGraph = buildSnapshotGraph(baseFiles, 'base');
+  const headGraph = buildSnapshotGraph(headFiles, 'head');
+
+  progress('匹配方法身份');
+  const match = matchMethods(baseGraph, headGraph, renames);
+
+  progress('映射 diff 与生成变更对象');
+  const filePairByOldPath = new Map<string, { oldPath: string; newPath: string }>();
+  const filePairByNewPath = new Map<string, { oldPath: string; newPath: string }>();
+  for (const cf of changedFiles) {
+    if (cf.status === 'R' || cf.status === 'C') {
+      if (cf.oldPath) {
+        filePairByOldPath.set(cf.oldPath, { oldPath: cf.oldPath, newPath: cf.newPath });
+        filePairByNewPath.set(cf.newPath, { oldPath: cf.oldPath, newPath: cf.newPath });
+      }
+    } else {
+      const p = cf.newPath;
+      const pair = { oldPath: p, newPath: p };
+      filePairByOldPath.set(p, pair);
+      filePairByNewPath.set(p, pair);
+    }
+  }
+
+  const baseLineLookup = buildLineLookup(baseGraph, match.baseToNode);
+  const headLineLookup = buildLineLookup(headGraph, match.headToNode);
+  const pairByBaseLocal = new Map<string, MethodPair>();
+  const pairByHeadLocal = new Map<string, MethodPair>();
+  for (const p of match.pairs) {
+    if (p.baseLocalId) pairByBaseLocal.set(p.baseLocalId, p);
+    if (p.headLocalId) pairByHeadLocal.set(p.headLocalId, p);
+  }
+  const nodeStats = new Map<string, Stats>();
+  const modifiedHits = new Set<string>();
+  const fragments: FragmentDraft[] = [];
+  const methodChanges: ChangeObject[] = [];
+  const unsupportedChanges: ChangeObject[] = [];
+  const extraDiagnostics: Diagnostic[] = [];
+
+  const ensureStats = (nodeId: string): Stats => {
+    let s = nodeStats.get(nodeId);
+    if (!s) {
+      s = { add: 0, del: 0 };
+      nodeStats.set(nodeId, s);
+    }
+    return s;
+  };
+
+  const baseParsedByPath = new Map(baseFiles.map((f) => [f.path, f]));
+  const headParsedByPath = new Map(headFiles.map((f) => [f.path, f]));
+
+  for (const cf of changedFiles) {
+    const oldPath = cf.status === 'D' ? cf.newPath : cf.oldPath ?? cf.newPath;
+    const newPath = cf.newPath;
+    const isJava = (cf.status === 'D' ? oldPath : newPath).endsWith('.java');
+    const hunks = (hunksByFile.get(newPath) ?? (oldPath !== newPath ? hunksByFile.get(oldPath) : undefined))?.hunks ?? [];
+
+    if (!isJava) {
+      extraDiagnostics.push({
+        id: `unsupported-language:${newPath}`,
+        code: 'unsupported-language',
+        severity: 'info',
+        message: `未解析的非 Java 文件变更：${newPath}（作为未解析文件列入孤立区）`,
+        path: newPath,
+        sites: [{ path: newPath, line: 1 }],
+      });
+      const headModel = headParsedByPath.get(newPath);
+      void headModel;
+      if (hunks.length === 0) {
+        unsupportedChanges.push(
+          buildNonMethodChange({
+            path: newPath,
+            oldPath: cf.status === 'R' ? oldPath : undefined,
+            status: cf.status === 'A' ? 'added' : cf.status === 'D' ? 'deleted' : 'modified',
+            oldStart: 1,
+            oldCodes: [],
+            newStart: 1,
+            newCodes: [],
+            stats: { add: cf.add, del: cf.del },
+            meta: {
+              ownerKind: '非方法变更 · 未解析文件',
+              owner: '',
+              name: path.basename(newPath),
+              display: newPath,
+              label: newPath,
+              signature: undefined,
+            },
+          }),
+        );
+      } else {
+        hunks.forEach((h, hi) => {
+          unsupportedChanges.push(
+            buildNonMethodChange({
+              path: newPath,
+              oldPath: cf.status === 'R' ? oldPath : undefined,
+              status: cf.status === 'A' ? 'added' : cf.status === 'D' ? 'deleted' : 'modified',
+              oldStart: h.oldStart,
+              oldCodes: h.del,
+              newStart: h.newStart,
+              newCodes: h.add,
+              stats: { add: h.add.length, del: h.del.length },
+              meta: {
+                ownerKind: '非方法变更 · 未解析文件',
+                owner: '',
+                name: path.basename(newPath),
+                display: newPath,
+                label: newPath,
+                signature: undefined,
+              },
+              hunkIndex: hi,
+            }),
+          );
+        });
+      }
+      continue;
+    }
+
+    const baseLookup = baseLineLookup.get(oldPath) ?? [];
+    const headLookup = headLineLookup.get(newPath) ?? [];
+
+    hunks.forEach((hunk, hi) => {
+      const oldNon: { n: number; code: string }[] = [];
+      const newNon: { n: number; code: string }[] = [];
+      const oldCodes = hunk.del;
+      const newCodes = hunk.add;
+
+      for (let i = 0; i < hunk.oldCount; i++) {
+        const lineNo = hunk.oldStart + i;
+        const code = oldCodes[i] ?? '';
+        const hit = findMethodAtLine(baseLookup, lineNo);
+        if (!hit) {
+          oldNon.push({ n: lineNo, code });
+          continue;
+        }
+        const pair = pairByBaseLocal.get(hit.localId);
+        if (pair) {
+          ensureStats(pair.id).del++;
+          if (pair.headMethod) modifiedHits.add(pair.id);
+        }
+      }
+      for (let j = 0; j < hunk.newCount; j++) {
+        const lineNo = hunk.newStart + j;
+        const code = newCodes[j] ?? '';
+        const hit = findMethodAtLine(headLookup, lineNo);
+        if (!hit) {
+          newNon.push({ n: lineNo, code });
+          continue;
+        }
+        const pair = pairByHeadLocal.get(hit.localId);
+        if (pair) {
+          ensureStats(pair.id).add++;
+          if (pair.baseMethod) modifiedHits.add(pair.id);
+        }
+      }
+
+      // 非方法片段：按连续区间分组、裁掉首尾空白行，再按顺序配对（避免一 hunk 跨方法时行号不连续）
+      const oldRuns = groupRuns(oldNon).map(trimBlankRun).filter((r) => r.length > 0);
+      const newRuns = groupRuns(newNon).map(trimBlankRun).filter((r) => r.length > 0);
+      const count = Math.max(oldRuns.length, newRuns.length);
+      for (let r = 0; r < count; r++) {
+        const or = oldRuns[r];
+        const nr = newRuns[r];
+        if (!or && !nr) continue;
+        const oldStart = or ? or[0].n : nr ? nr[0].n : hunk.oldStart + 1;
+        const newStart = nr ? nr[0].n : or ? or[0].n : hunk.newStart + 1;
+        fragments.push({
+          path: newPath,
+          oldPath: oldPath !== newPath ? oldPath : undefined,
+          oldStart,
+          oldCodes: or ? or.map((x) => x.code) : [],
+          newStart,
+          newCodes: nr ? nr.map((x) => x.code) : [],
+          hunkIndex: hi,
+        });
+      }
+    });
+  }
+
+  // 方法变更对象
+  for (const pair of match.pairs) {
+    let state: MethodNode['state'];
+    if (!pair.baseMethod && pair.headMethod) state = 'added';
+    else if (pair.baseMethod && !pair.headMethod) state = 'deleted';
+    else if (modifiedHits.has(pair.id)) state = 'modified';
+    else state = 'context';
+
+    const ownerKind = methodOwnerKind(pair, baseGraph, headGraph);
+    if (state === 'added' || state === 'deleted' || state === 'modified') {
+      const baseLines = pair.baseMethod && pair.baseFile ? methodLines(pair.baseFile, pair.baseMethod) : [];
+      const headLines = pair.headMethod && pair.headFile ? methodLines(pair.headFile, pair.headMethod) : [];
+      const oldStart = pair.baseMethod?.startLine ?? pair.headMethod?.startLine ?? 1;
+      const newStart = pair.headMethod?.startLine ?? pair.baseMethod?.startLine ?? 1;
+      const trail = typeTrail(pair.headFile ?? pair.baseFile, pair.headMethod ?? pair.baseMethod);
+      const artifacts = buildDiffArtifacts(baseLines, oldStart, headLines, newStart, trail);
+      const stats = nodeStats.get(pair.id) ?? { add: state === 'added' ? headLines.length : 0, del: state === 'deleted' ? baseLines.length : 0 };
+      const start = pair.headMethod?.startLine ?? pair.baseMethod!.startLine;
+      const end = pair.headMethod?.endLine ?? pair.baseMethod!.endLine;
+      methodChanges.push({
+        id: changeIdForMethod(pair.id),
+        kind: 'method',
+        nodeId: pair.id,
+        status: state === 'added' ? 'added' : state === 'deleted' ? 'deleted' : 'modified',
+        label: pair.display,
+        path: pair.path,
+        oldPath: pair.oldPath,
+        lineRange: [start, end],
+        stats: { add: stats.add, del: stats.del },
+        diff: artifacts,
+        ownerKind,
+        owner: pair.ownerChain.join('.'),
+        name: pair.name,
+        display: pair.display,
+        signature: pair.signature,
+        simpleFile: path.basename(pair.path),
+      });
+    }
+  }
+
+  // 非方法片段 → ChangeObject
+  const javaFragments = fragments.sort(
+    (a, b) =>
+      (a.path < b.path ? -1 : a.path > b.path ? 1 : 0) ||
+      (a.oldStart - b.oldStart) ||
+      (a.newStart - b.newStart) ||
+      a.hunkIndex - b.hunkIndex,
+  );
+  for (const frag of javaFragments) {
+    // 纯删除片段按 base 快照分类（head 里对应声明可能已不存在）；其余按 head 快照
+    const fileModel =
+      frag.newCodes.length > 0
+        ? (headParsedByPath.get(frag.path) ?? baseParsedByPath.get(frag.oldPath ?? frag.path) ?? null)
+        : (baseParsedByPath.get(frag.oldPath ?? frag.path) ?? headParsedByPath.get(frag.path) ?? null);
+    const sampleLine = frag.newCodes.length > 0 ? frag.newStart : frag.oldStart;
+    const meta = classifyFragment(frag.path, fileModel, sampleLine, frag.oldCodes, frag.newCodes);
+    const status: ChangeObject['status'] =
+      frag.oldCodes.length > 0 && frag.newCodes.length > 0 ? 'modified' : frag.newCodes.length > 0 ? 'added' : 'deleted';
+    unsupportedChanges.push(
+      buildNonMethodChange({
+        path: frag.path,
+        oldPath: frag.oldPath,
+        status,
+        oldStart: frag.oldStart,
+        oldCodes: frag.oldCodes,
+        newStart: frag.newStart,
+        newCodes: frag.newCodes,
+        stats: { add: frag.newCodes.length, del: frag.oldCodes.length },
+        meta,
+        hunkIndex: frag.hunkIndex,
+      }),
+    );
+  }
+
+  // 层次变化诊断（extends / implements）
+  for (const [newPath, headFile] of headParsedByPath) {
+    const pair = filePairByNewPath.get(newPath);
+    const oldPath = pair?.oldPath ?? newPath;
+    const baseFile = baseParsedByPath.get(oldPath);
+    if (!baseFile) continue;
+    for (const ht of headFile.types) {
+      const chain = ht.ownerChain.join('.');
+      const bt = baseFile.types.find((t) => t.ownerChain.join('.') === chain);
+      if (!bt) continue;
+      const bSup = bt.superClass ?? '';
+      const hSup = ht.superClass ?? '';
+      const bIf = [...bt.interfaces].sort().join(',');
+      const hIf = [...ht.interfaces].sort().join(',');
+      if (bSup !== hSup || bIf !== hIf) {
+        extraDiagnostics.push({
+          id: `hierarchy-changed:${newPath}:${chain}`,
+          code: 'hierarchy-changed',
+          severity: 'warning',
+          message: `类型 ${chain} 的继承/实现声明变化（${describeHierarchy(bt)} → ${describeHierarchy(ht)}），可能影响调用解析结果`,
+          path: newPath,
+          line: ht.startLine,
+          sites: [{ path: newPath, line: ht.startLine, symbol: chain }],
+        });
+      }
+    }
+  }
+
+  /* ------------------------------ 并集图 ------------------------------ */
+
+  progress('构建并集图与状态');
+  const unionEdges = buildUnionEdges(baseGraph, headGraph, match);
+
+  const pairSortForNodes = [...match.pairs].sort((a, b) => {
+    const ma = (a.headMethod ?? a.baseMethod)!;
+    const mb = (b.headMethod ?? b.baseMethod)!;
+    return (
+      (a.path < b.path ? -1 : a.path > b.path ? 1 : 0) ||
+      ma.startByte - mb.startByte ||
+      (a.name < b.name ? -1 : a.name > b.name ? 1 : 0) ||
+      (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+    );
+  });
+
+  const nodes: MethodNode[] = pairSortForNodes.map((pair) => {
+    const state = pair.existence === 'added' ? 'added' : pair.existence === 'deleted' ? 'deleted' : modifiedHits.has(pair.id) ? 'modified' : 'context';
+    const node: MethodNode = {
+      id: pair.id,
+      key: pair.key,
+      state,
+      display: pair.display,
+      signature: pair.signature,
+      ownerChain: pair.ownerChain,
+      name: pair.name,
+      ownerKind: methodOwnerKind(pair, baseGraph, headGraph),
+    };
+    if (pair.baseMethod && pair.baseFile) node.base = toSnapshotMethod(pair.baseFile, pair.baseMethod);
+    if (pair.headMethod && pair.headFile) node.head = toSnapshotMethod(pair.headFile, pair.headMethod);
+    return node;
+  });
+
+  // 变更对象排序
+  const methodChangesSorted = methodChanges.sort(changeOrder);
+  const nonMethodSorted = unsupportedChanges.sort(changeOrder);
+  const changes = [...methodChangesSorted, ...nonMethodSorted];
+  changes.sort(changeOrder);
+
+  // 诊断：合并 base/head（同一 code+path 以 head 为准，deleted 文件保留 base）
+  const diagMap = new Map<string, Diagnostic>();
+  const putDiag = (d: Diagnostic) => {
+    const key = `${d.code}|${d.path ?? d.id}`;
+    diagMap.set(key, d);
+  };
+  for (const d of baseGraph.diagnostics) putDiag(d);
+  for (const d of headGraph.diagnostics) putDiag(d);
+  for (const d of extraDiagnostics) putDiag(d);
+  if (configSource === 'default') {
+    diagMap.set('config-not-found|', {
+      id: 'config-not-found',
+      code: 'config-not-found',
+      severity: 'info',
+      message: `未找到配置文件 ${configPath}，按默认空配置运行（不排除任何对象）`,
+      sites: [],
+    });
+  }
+  const diagnostics = [...diagMap.values()].sort(
+    (a, b) =>
+      (a.path ?? '').localeCompare(b.path ?? '', 'en') ||
+      (a.line ?? 0) - (b.line ?? 0) ||
+      (a.code < b.code ? -1 : a.code > b.code ? 1 : 0) ||
+      (a.id < b.id ? -1 : 1),
+  );
+
+  const grammarVersions = { java: JAVA_GRAMMAR_VERSION };
+  const adapterOptions: Record<string, unknown> = {};
+  const inputHash = hashOf({ toolVersion: TOOL_VERSION, grammarVersions, base: range.base, head: range.head, configHash: configHashValue, adapterOptions });
+  const meta = {
+    repo: repoName,
+    base: range.base,
+    head: range.head,
+    range: range.range,
+    baseLabel: range.baseLabel,
+    headLabel: range.headLabel,
+    mergeBase: range.mergeBase,
+    toolVersion: TOOL_VERSION,
+    grammarVersions,
+    configHash: configHashValue,
+    inputHash,
+    ...(options.cliOverrides
+      ? {
+          cliOverrides: {
+            ...(options.cliOverrides.excludeUpstreamGlobs?.length ? { excludeUpstreamGlobs: options.cliOverrides.excludeUpstreamGlobs } : {}),
+            ...(options.cliOverrides.excludeChangedGlobs?.length ? { excludeChangedGlobs: options.cliOverrides.excludeChangedGlobs } : {}),
+          },
+        }
+      : {}),
+    adapterOptions,
+    effectiveConfig: config,
+    configSource,
+    configPath,
+  };
+
+  const bundle: AnalysisBundle = {
+    schemaVersion: 1,
+    meta,
+    changes,
+    nodes,
+    edges: unionEdges,
+    diagnostics,
+  };
+
+  return {
+    bundle,
+    config,
+    configSource,
+    configPath,
+    repoRoot,
+    gitDir: path.join(repoRoot, '.git'),
+  };
+}
+
+/* ------------------------------ 辅助 ------------------------------ */
+
+function buildLineLookup(graph: SnapshotGraph, toNode: Map<string, string>): Map<string, LineLookupEntry[]> {
+  const map = new Map<string, LineLookupEntry[]>();
+  for (const file of graph.files) {
+    const list: LineLookupEntry[] = [];
+    for (const m of file.methods) {
+      const nodeId = toNode.get(m.localId);
+      if (!nodeId) continue;
+      list.push({ nodeId, localId: m.localId, startLine: m.startLine, endLine: m.endLine });
+    }
+    list.sort((a, b) => a.startLine - b.startLine || a.endLine - b.endLine || (a.nodeId < b.nodeId ? -1 : 1));
+    map.set(file.path, list);
+  }
+  return map;
+}
+
+function findMethodAtLine(list: LineLookupEntry[], line: number): LineLookupEntry | null {
+  let best: LineLookupEntry | null = null;
+  for (const e of list) {
+    if (line < e.startLine || line > e.endLine) continue;
+    if (!best) {
+      best = e;
+      continue;
+    }
+    // 取最内层方法（起始行最大；同起始取范围更小）
+    if (e.startLine > best.startLine || (e.startLine === best.startLine && e.endLine - e.startLine < best.endLine - best.startLine)) {
+      best = e;
+    }
+  }
+  return best;
+}
+
+/** 裁掉片段首尾的纯空白行；整段全是空白时返回空数组（不生成变更对象）。 */
+function trimBlankRun(run: { n: number; code: string }[]): { n: number; code: string }[] {
+  let start = 0;
+  let end = run.length;
+  while (start < end && run[start].code.trim() === '') start++;
+  while (end > start && run[end - 1].code.trim() === '') end--;
+  return run.slice(start, end);
+}
+
+function groupRuns(lines: { n: number; code: string }[]): { n: number; code: string }[][] {
+  const runs: { n: number; code: string }[][] = [];
+  for (const l of lines) {
+    const last = runs[runs.length - 1];
+    if (last && last[last.length - 1].n + 1 === l.n) last.push(l);
+    else runs.push([l]);
+  }
+  return runs;
+}
+
+function methodLines(file: ParsedJavaFile, method: ParsedMethod): string[] {
+  const start = Math.max(1, method.startLine);
+  return file.lines.slice(start - 1, method.endLine);
+}
+
+function toSnapshotMethod(file: ParsedJavaFile, m: ParsedMethod): SnapshotMethod {
+  return {
+    path: file.path,
+    ownerChain: [...m.ownerChain],
+    name: m.name,
+    startByte: m.startByte,
+    endByte: m.endByte,
+    startLine: m.startLine,
+    endLine: m.endLine,
+    signature: m.signature,
+    fileHash: file.fileHash,
+  };
+}
+
+function changeIdForMethod(nodeId: string): string {
+  return `c_${sha256Hex(`method|${nodeId}`).slice(0, 12)}`;
+}
+
+function typeTrail(file: ParsedJavaFile | undefined, method: ParsedMethod | undefined): string | undefined {
+  if (!file || !method) return undefined;
+  const chain = method.ownerChain.join('.');
+  const t = file.types.find((x) => x.ownerChain.join('.') === chain);
+  if (!t) return undefined;
+  const sig = t.headerSignature.replace(/\s+/g, ' ').trim();
+  return sig.length > 90 ? sig.slice(0, 89) + '…' : sig;
+}
+
+function methodOwnerKind(pair: MethodPair, baseGraph: SnapshotGraph, headGraph: SnapshotGraph): string {
+  const m = pair.headMethod ?? pair.baseMethod!;
+  const file = pair.headFile ?? pair.baseFile!;
+  const graph = pair.headMethod ? headGraph : baseGraph;
+  const t = graph.index.getTypeInFile(file, m.ownerChain);
+  const ownerSimple = m.ownerChain[m.ownerChain.length - 1];
+  const kind = t?.kind ?? 'class';
+  if (m.kind === 'compact-constructor') return 'record 紧凑构造器';
+  if (m.kind === 'constructor') return `${ownerSimple} 构造器`;
+  if (m.isStatic) {
+    if (kind === 'interface') return '接口 static 方法';
+    return `${ownerSimple} 静态方法`;
+  }
+  if (kind === 'interface') {
+    if (m.signature.startsWith('default ')) return '接口 default 方法';
+    return '接口方法';
+  }
+  if (kind === 'record') return `${ownerSimple} record 方法`;
+  if (kind === 'enum') return `${ownerSimple} 枚举方法`;
+  if (kind === 'anonymous') return `${ownerSimple} 匿名类方法`;
+  if (kind === 'local') return `${ownerSimple} 局部类方法`;
+  return `${ownerSimple} 类方法`;
+}
+
+interface FragmentMeta {
+  ownerKind: string;
+  owner: string;
+  name: string;
+  display: string;
+  label: string;
+  signature?: string;
+}
+
+function classifyFragment(
+  filePath: string,
+  file: ParsedJavaFile | null,
+  line: number,
+  oldCodes: string[],
+  newCodes: string[],
+): FragmentMeta {
+  const base = path.basename(filePath);
+  if (filePath.endsWith('module-info.java')) {
+    return { ownerKind: '非方法变更 · 模块描述', owner: '', name: 'module-info', display: 'module-info.java', label: 'module-info.java' };
+  }
+  if (filePath.endsWith('package-info.java')) {
+    const pkg = file?.packageName ?? '';
+    return { ownerKind: '非方法变更 · 包描述', owner: pkg, name: 'package-info', display: pkg ? `${pkg}.package-info` : 'package-info.java', label: pkg ? `${pkg}.package-info` : 'package-info.java' };
+  }
+  if (!file) {
+    return { ownerKind: '非方法变更 · 文件级', owner: '', name: base, display: base, label: base };
+  }
+  const codes = [...oldCodes, ...newCodes];
+  const codeText = codes.join('\n');
+
+  const firstTypeLine = file.types.length > 0 ? Math.min(...file.types.map((t) => t.startLine)) : Infinity;
+  const pkgImportLine = /^\s*(package|import)\b/m.test(codeText);
+  if ((line < firstTypeLine || file.types.length === 0) && pkgImportLine) {
+    return { ownerKind: '非方法变更 · package / import', owner: '', name: 'package / import', display: 'package / import', label: 'package / import' };
+  }
+
+  // 最内层字段
+  let fieldHit: { ownerChain: string[]; name: string; isStatic: boolean; isFinal: boolean; hasInitializer: boolean; span: number } | null = null;
+  for (const f of file.fields) {
+    if (line >= f.startLine && line <= f.endLine) {
+      const span = f.endLine - f.startLine;
+      if (!fieldHit || span < fieldHit.span) {
+        fieldHit = { ownerChain: f.ownerChain, name: f.name, isStatic: f.isStatic, isFinal: f.isFinal, hasInitializer: f.hasInitializer, span };
+      }
+    }
+  }
+  if (fieldHit) {
+    const owner = fieldHit.ownerChain.join('.');
+    const ownerKind = fieldHit.isStatic && fieldHit.isFinal ? '非方法变更 · 静态常量' : fieldHit.hasInitializer ? '非方法变更 · 字段初始化' : '非方法变更 · 字段';
+    return { ownerKind, owner, name: fieldHit.name, display: `${owner}.${fieldHit.name}`, label: `${owner}.${fieldHit.name}` };
+  }
+
+  // 最内层类型
+  let typeHit: ParsedType | null = null;
+  for (const t of file.types) {
+    if (line >= t.startLine && line <= t.endLine) {
+      if (!typeHit || t.endLine - t.startLine < typeHit.endLine - typeHit.startLine) typeHit = t;
+    }
+  }
+  if (typeHit) {
+    const owner = typeHit.ownerChain.join('.');
+    if (line <= typeHit.headerEndLine) {
+      if (line <= typeHit.bodyStartLine) {
+        // 类级注解：位于类型关键字所在行之前
+        const kwLineIdx = file.lines.findIndex((l, i) => i + 1 >= typeHit!.startLine && i + 1 <= typeHit!.bodyStartLine && /\b(class|interface|enum|record)\b/.test(l));
+        if (kwLineIdx >= 0 && line < kwLineIdx + 1 && typeHit.annotations.length > 0) {
+          return {
+            ownerKind: '非方法变更 · 类级注解',
+            owner,
+            name: typeHit.simpleName,
+            display: owner,
+            label: owner,
+            signature: typeHit.headerSignature,
+          };
+        }
+      }
+      const kindLabel =
+        typeHit.kind === 'record'
+          ? '类型定义（record）'
+          : typeHit.kind === 'interface'
+            ? '类型定义（interface）'
+            : typeHit.kind === 'enum'
+              ? '类型定义（enum）'
+              : typeHit.kind === 'annotation'
+                ? '类型定义（@interface）'
+                : '类型定义（class）';
+      return {
+        ownerKind: `非方法变更 · ${kindLabel}`,
+        owner,
+        name: typeHit.simpleName,
+        display: owner,
+        label: owner,
+        signature: typeHit.headerSignature,
+      };
+    }
+    // 类型体内非方法、非字段、非类头 → 初始化块等
+    return {
+      ownerKind: '非方法变更 · 初始化块',
+      owner,
+      name: '初始化块',
+      display: `${owner} 初始化块`,
+      label: `${owner} 初始化块`,
+    };
+  }
+
+  if (pkgImportLine) {
+    return { ownerKind: '非方法变更 · package / import', owner: '', name: 'package / import', display: 'package / import', label: 'package / import' };
+  }
+  return { ownerKind: '非方法变更 · 文件级', owner: '', name: base, display: base, label: base };
+}
+
+function buildNonMethodChange(input: {
+  path: string;
+  oldPath?: string;
+  status: ChangeObject['status'];
+  oldStart: number;
+  oldCodes: string[];
+  newStart: number;
+  newCodes: string[];
+  stats: Stats;
+  meta: FragmentMeta;
+  hunkIndex?: number;
+}): ChangeObject {
+  const { oldCodes, newCodes } = input;
+  const oldStart = oldCodes.length > 0 ? input.oldStart : input.newStart || 1;
+  const newStart = newCodes.length > 0 ? input.newStart : input.oldStart || 1;
+  const artifacts = buildDiffArtifacts(oldCodes, oldStart, newCodes, newStart);
+  const lineRange: [number, number] =
+    newCodes.length > 0 ? [newStart, newStart + newCodes.length - 1] : oldCodes.length > 0 ? [oldStart, oldStart + oldCodes.length - 1] : [1, 1];
+  const idSeed = `nonmethod|${input.path}|${input.meta.ownerKind}|${input.meta.display}|${oldStart}|${newStart}|${oldCodes.join('\n')}|${newCodes.join('\n')}`;
+  const id = `c_${sha256Hex(idSeed).slice(0, 12)}`;
+  return {
+    id,
+    kind: 'nonmethod',
+    status: input.status,
+    label: input.meta.label,
+    path: input.path,
+    oldPath: input.oldPath,
+    lineRange,
+    stats: { add: input.stats.add, del: input.stats.del },
+    diff: {
+      before: artifacts.before.map((l): DiffLine => ({ ...l })),
+      after: artifacts.after.map((l): DiffLine => ({ ...l })),
+      unified: artifacts.unified.map((l): UnifiedLine => ({ ...l })),
+    },
+    ownerKind: input.meta.ownerKind,
+    owner: input.meta.owner,
+    name: input.meta.name,
+    display: input.meta.display,
+    signature: input.meta.signature,
+    simpleFile: path.basename(input.path),
+  };
+}
+
+function describeHierarchy(t: ParsedType): string {
+  const parts: string[] = [];
+  if (t.superClass) parts.push(`extends ${t.superClass}`);
+  if (t.interfaces.length > 0) parts.push(`${t.kind === 'interface' ? 'extends' : 'implements'} ${t.interfaces.join(', ')}`);
+  return parts.length > 0 ? parts.join(' ') : '无显式父类型';
+}
+
+function changeOrder(a: ChangeObject, b: ChangeObject): number {
+  return (
+    (a.path < b.path ? -1 : a.path > b.path ? 1 : 0) ||
+    a.lineRange[0] - b.lineRange[0] ||
+    (a.kind === b.kind ? 0 : a.kind === 'method' ? -1 : 1) ||
+    (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+  );
+}
+
+/* ------------------------------ 并集边 + 环标记 ------------------------------ */
+
+function buildUnionEdges(baseGraph: SnapshotGraph, headGraph: SnapshotGraph, match: MatchResult): CallEdge[] {
+  interface Acc {
+    from: string;
+    to: string;
+    baseSites: CallEvidence[];
+    headSites: CallEvidence[];
+  }
+  const map = new Map<string, Acc>();
+  const get = (from: string, to: string): Acc => {
+    const k = `${from}\u0000${to}`;
+    let a = map.get(k);
+    if (!a) {
+      a = { from, to, baseSites: [], headSites: [] };
+      map.set(k, a);
+    }
+    return a;
+  };
+
+  const collect = (graph: SnapshotGraph, toNode: Map<string, string>, snapshot: 'base' | 'head') => {
+    for (const e of graph.edges) {
+      const from = toNode.get(e.from);
+      const to = toNode.get(e.to);
+      if (!from || !to) continue;
+      const acc = get(from, to);
+      for (const s of e.sites) {
+        const ev: CallEvidence = {
+          snapshot,
+          siteId: s.siteId,
+          path: s.path,
+          startLine: s.startLine,
+          startCol: s.startCol,
+          confidence: s.confidence,
+          strategy: s.strategy,
+        };
+        const arr = snapshot === 'base' ? acc.baseSites : acc.headSites;
+        const key = `${ev.siteId}\u0000${ev.confidence}\u0000${ev.strategy}`;
+        if (!arr.some((x) => `${x.siteId}\u0000${x.confidence}\u0000${x.strategy}` === key)) arr.push(ev);
+      }
+    }
+  };
+  collect(baseGraph, match.baseToNode, 'base');
+  collect(headGraph, match.headToNode, 'head');
+
+  // 节点集合与各快照图（用于 SCC 环标记）
+  const allNodeIds = new Set<string>();
+  for (const p of match.pairs) allNodeIds.add(p.id);
+  const baseNodeIds = new Set<string>();
+  const headNodeIds = new Set<string>();
+  for (const p of match.pairs) {
+    if (p.baseLocalId) baseNodeIds.add(p.id);
+    if (p.headLocalId) headNodeIds.add(p.id);
+  }
+
+  const accList = [...map.values()];
+  interface TempEdge {
+    from: string;
+    to: string;
+    state: CallEdge['state'];
+    confidence: Confidence;
+    baseSites: CallEvidence[];
+    headSites: CallEvidence[];
+    siteChanged: boolean;
+  }
+  const temp: TempEdge[] = accList.map((a) => {
+    const baseSites = a.baseSites.sort(evidenceOrder);
+    const headSites = a.headSites.sort(evidenceOrder);
+    const state: CallEdge['state'] = baseSites.length > 0 && headSites.length > 0 ? 'existing' : headSites.length > 0 ? 'added' : 'removed';
+    let conf: Confidence = 'AMBIGUOUS';
+    const all = [...baseSites, ...headSites];
+    for (const s of all) conf = maxConfidence(conf, s.confidence);
+    if (all.length > 0 && all.every((s) => s.confidence === 'AMBIGUOUS')) conf = 'AMBIGUOUS';
+    // 位置/站点集合是否变化（仅存档）
+    const sigOf = (sites: CallEvidence[]) =>
+      sites
+        .map((s) => `${s.path}:${s.startLine}:${s.startCol}:${s.siteId}:${s.strategy}`)
+        .sort()
+        .join('|');
+    const siteChanged = state === 'existing' && sigOf(baseSites) !== sigOf(headSites);
+    return { from: a.from, to: a.to, state, confidence: conf, baseSites, headSites, siteChanged };
+  });
+
+  // 各快照 SCC（仅使用对应快照存在的节点和边）
+  const baseEdgePairs = temp.filter((e) => e.state !== 'added').map((e) => ({ from: e.from, to: e.to }));
+  const headEdgePairs = temp.filter((e) => e.state !== 'removed').map((e) => ({ from: e.from, to: e.to }));
+  const unionEdgePairs = temp.map((e) => ({ from: e.from, to: e.to }));
+  const baseScc = computeCyclicScc(baseNodeIds, baseEdgePairs);
+  const headScc = computeCyclicScc(headNodeIds, headEdgePairs);
+  const unionScc = computeCyclicScc(allNodeIds, unionEdgePairs);
+
+  const inCyclicScc = (scc: Map<string, number>, a: string, b: string, self: boolean): boolean => {
+    if (self) return (scc.get(a) ?? -1) >= 0;
+    const sa = scc.get(a);
+    const sb = scc.get(b);
+    return sa !== undefined && sb !== undefined && sa === sb && sa >= 0;
+  };
+
+  const edges: CallEdge[] = temp
+    .map((e) => {
+      const self = e.from === e.to;
+      const inBase = inCyclicScc(baseScc, e.from, e.to, self) && e.baseSites.length > 0;
+      const inHead = inCyclicScc(headScc, e.from, e.to, self) && e.headSites.length > 0;
+      const inUnion = inCyclicScc(unionScc, e.from, e.to, self);
+      const evidence = [...e.baseSites, ...e.headSites].sort(evidenceOrder);
+      return {
+        id: `e_${sha256Hex(`${e.from}|${e.to}`).slice(0, 12)}`,
+        from: e.from,
+        to: e.to,
+        state: e.state,
+        confidence: e.confidence,
+        cycle: { inBase, inHead, unionOnly: inUnion && !inBase && !inHead },
+        siteChanged: e.siteChanged,
+        evidence,
+      } satisfies CallEdge;
+    })
+    .sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : a.to < b.to ? -1 : a.to > b.to ? 1 : a.id < b.id ? -1 : 1));
+
+  return edges;
+}
+
+function evidenceOrder(a: CallEvidence, b: CallEvidence): number {
+  if (a.snapshot !== b.snapshot) return a.snapshot === 'base' ? -1 : 1;
+  return (
+    (a.path < b.path ? -1 : a.path > b.path ? 1 : 0) ||
+    a.startLine - b.startLine ||
+    a.startCol - b.startCol ||
+    (a.siteId < b.siteId ? -1 : a.siteId > b.siteId ? 1 : 0) ||
+    (a.confidence < b.confidence ? -1 : a.confidence > b.confidence ? 1 : 0)
+  );
+}

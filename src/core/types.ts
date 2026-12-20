@@ -1,0 +1,372 @@
+/** 数据契约：AnalysisBundle / ViewModel / 配置 / 诊断（见设计方案第 04 章）。 */
+
+export type Confidence = 'EXTRACTED' | 'INFERRED' | 'AMBIGUOUS';
+export type NodeState = 'deleted' | 'added' | 'modified' | 'context';
+export type EdgeState = 'existing' | 'added' | 'removed';
+
+export interface GrammarVersions {
+  [language: string]: string;
+}
+
+export interface BundleMeta {
+  repo: string;
+  base: string;
+  head: string;
+  range: string;
+  baseLabel: string;
+  headLabel: string;
+  mergeBase: string;
+  toolVersion: string;
+  grammarVersions: GrammarVersions;
+  configHash: string;
+  inputHash: string;
+  cliOverrides?: {
+    excludeUpstreamGlobs?: string[];
+    excludeChangedGlobs?: string[];
+  };
+  adapterOptions?: Record<string, unknown>;
+  /** 分析时的生效配置（文件配置 + CLI 覆盖）；serve 仅凭 bundle 重建视图时使用 */
+  effectiveConfig?: EffectiveConfig;
+  configSource?: 'file' | 'default';
+  configPath?: string;
+}
+
+export interface SnapshotMethod {
+  path: string;
+  ownerChain: string[];
+  name: string;
+  startByte: number;
+  endByte: number;
+  startLine: number;
+  endLine: number;
+  signature: string;
+  fileHash: string;
+}
+
+export interface MethodNode {
+  id: string;
+  key: string;
+  state: NodeState;
+  base?: SnapshotMethod;
+  head?: SnapshotMethod;
+  display: string;
+  signature: string;
+  ownerChain: string[];
+  name: string;
+  ownerKind?: string;
+}
+
+export interface CallCycle {
+  inBase: boolean;
+  inHead: boolean;
+  unionOnly: boolean;
+}
+
+export interface CallEvidence {
+  snapshot: 'base' | 'head';
+  siteId: string;
+  path: string;
+  startLine: number;
+  startCol: number;
+  confidence: Confidence;
+  strategy: string;
+}
+
+export interface CallEdge {
+  id: string;
+  from: string;
+  to: string;
+  state: EdgeState;
+  confidence: Confidence;
+  cycle: CallCycle;
+  siteChanged: boolean;
+  evidence: CallEvidence[];
+}
+
+export type InlineSpan = { kind: 'eq' | 'del' | 'ins'; text: string };
+
+export interface DiffLine {
+  n: number;
+  code: string;
+  k: 'ctx' | 'add' | 'del';
+  spans: InlineSpan[] | null;
+}
+
+export interface UnifiedLine {
+  t: 'ctx' | 'add' | 'del' | 'hunk';
+  oldN?: number;
+  newN?: number;
+  code: string;
+  spans: InlineSpan[] | null;
+}
+
+export interface ChangeStats {
+  add: number;
+  del: number;
+}
+
+export interface ChangeObject {
+  id: string;
+  kind: 'method' | 'nonmethod';
+  nodeId?: string;
+  status: 'added' | 'modified' | 'deleted';
+  label: string;
+  path: string;
+  oldPath?: string;
+  lineRange: [number, number];
+  stats: ChangeStats;
+  diff: {
+    before: DiffLine[];
+    after: DiffLine[];
+    unified: UnifiedLine[];
+  };
+  /** 展示用扩展字段（确定性派生，不参与缓存键）。 */
+  ownerKind: string;
+  owner: string;
+  name: string;
+  display: string;
+  signature?: string;
+  simpleFile: string;
+}
+
+export interface MethodSource {
+  nodeId: string;
+  side: 'head';
+  path: string;
+  startLine: number;
+  endLine: number;
+  fileHash: string;
+  text: string;
+  identicalInBase: boolean;
+}
+
+export type DiagnosticSeverity = 'error' | 'warning' | 'info';
+
+export interface DiagnosticSite {
+  path: string;
+  line: number;
+  col?: number;
+  symbol?: string;
+  detail?: string;
+}
+
+export interface Diagnostic {
+  id: string;
+  code: string;
+  severity: DiagnosticSeverity;
+  message: string;
+  path?: string;
+  line?: number;
+  count?: number;
+  sites?: DiagnosticSite[];
+}
+
+export interface AnalysisBundle {
+  schemaVersion: 1;
+  meta: BundleMeta;
+  changes: ChangeObject[];
+  nodes: MethodNode[];
+  edges: CallEdge[];
+  diagnostics: Diagnostic[];
+}
+
+/* ------------------------------ 配置 ------------------------------ */
+
+export interface RuleGroup {
+  enabled: boolean;
+  patterns: string[];
+}
+
+export interface EffectiveConfig {
+  version: 1;
+  exclude: {
+    asUpstream: RuleGroup;
+    asChanged: RuleGroup;
+  };
+  view: {
+    upstreamDepth: number;
+  };
+}
+
+/* ------------------------------ ViewModel ------------------------------ */
+
+export interface ViewRelation {
+  nodeId: string;
+  display: string;
+  owner: string;
+  name: string;
+  edgeId: string;
+  state: EdgeState;
+  confidence: Confidence;
+  cycle: CallCycle;
+  excluded: boolean;
+  entry: boolean;
+  temp: boolean;
+  strategies: string[];
+}
+
+export interface ViewModelNode {
+  id: string;
+  key: string;
+  state: NodeState;
+  display: string;
+  owner: string;
+  name: string;
+  ownerKind: string;
+  signature: string;
+  path: string;
+  fileShort: string;
+  line: number;
+  lineRange: [number, number];
+  stats?: ChangeStats;
+  entry: boolean;
+  entryIds: string[];
+  boundaryEntry: boolean;
+  allUpstreamExcluded: boolean;
+  isMerge: boolean;
+  cycle: { inBase: boolean; inHead: boolean; unionOnly: boolean; size: number } | null;
+  hiddenCallerIds: string[];
+  temp: boolean;
+  changeId?: string;
+  side: 'base' | 'head' | 'both';
+  relations: {
+    upstream: ViewRelation[];
+    downstream: ViewRelation[];
+  };
+}
+
+export interface ViewModelEdge {
+  id: string;
+  from: string;
+  to: string;
+  state: EdgeState;
+  confidence: Confidence;
+  cycle: CallCycle;
+  temp: boolean;
+  siteChanged: boolean;
+  strategies: string[];
+  candidateCount?: number;
+}
+
+export interface EntryGroup {
+  id: string;
+  rootNodeId: string;
+  memberNodeIds: string[];
+  state: 'expanded' | 'folded' | 'hidden';
+  reachesChanges: number;
+  depth: number;
+  label: string;
+  kind: 'natural' | 'cycle' | 'boundary';
+  temp: boolean;
+  foldedInto?: string;
+  /** 该入口组在显示图上的可达节点集合（含自身），供路径高亮。 */
+  nodeIds: string[];
+  /** 被排除的上游入口：命中的路径与模式。 */
+  excludedBy?: string[];
+}
+
+export interface FoldBucket {
+  targetNodeId: string;
+  entryIds: string[];
+  count: number;
+}
+
+export interface Boundary {
+  nodeId: string;
+  hiddenCallerIds: string[];
+  allHidden: boolean;
+}
+
+export interface ViewModelStats {
+  nodes: number;
+  edges: number;
+  add: number;
+  del: number;
+  methodsInGraph: number;
+  isolatedCount: number;
+  excludedChanges: number;
+  excludedCallers: number;
+}
+
+export interface ViewModel {
+  effective: {
+    asUpstream: boolean;
+    asChanged: boolean;
+    upstreamDepth: number;
+    expandedEntryIds: string[];
+    revealedCallerIds: string[];
+    revealedChangeIds: string[];
+    expandAllEntries: boolean;
+  };
+  nodes: ViewModelNode[];
+  edges: ViewModelEdge[];
+  entries: EntryGroup[];
+  foldBuckets: FoldBucket[];
+  boundary: Boundary[];
+  isolated: ChangeObject[];
+  changeLists: {
+    graph: string[];
+    isolated: string[];
+    excluded: string[];
+    revealedExcluded: string[];
+  };
+  excluded: {
+    changes: number;
+    callers: number;
+    patterns: string[];
+  };
+  stats: ViewModelStats;
+  budget: {
+    overBudget: boolean;
+    message: string | null;
+    foldedEntryCount: number;
+    k: number;
+  };
+  cyclePills: { nodeIds: string[]; label: string; kind: 'base' | 'head' | 'union' }[];
+  config: EffectiveConfig;
+  diagnostics: {
+    errors: number;
+    warnings: number;
+    infos: number;
+  };
+}
+
+export interface ViewSession {
+  exclude?: {
+    asUpstream?: Partial<RuleGroup>;
+    asChanged?: Partial<RuleGroup>;
+  };
+  upstreamDepth?: number;
+  expandedEntryIds?: string[];
+  revealedCallerIds?: string[];
+  revealedChangeIds?: string[];
+  expandAllEntries?: boolean;
+}
+
+export interface PreviewResult {
+  hiddenCallers: number;
+  hiddenCallerIds: string[];
+  hiddenCallerSamples: { nodeId: string; display: string; path: string; line: number }[];
+  excludedChanges: number;
+  excludedChangeIds: string[];
+  excludedChangeSamples: { id: string; display: string; path: string; reason: string }[];
+}
+
+export interface BundleResponse {
+  meta: BundleMeta;
+  stats: {
+    changes: number;
+    methodChanges: number;
+    nonmethodChanges: number;
+    add: number;
+    del: number;
+    nodes: number;
+    edges: number;
+    diagnostics: number;
+  };
+  diagnostics: Diagnostic[];
+  changes: ChangeObject[];
+  config: EffectiveConfig;
+  configSource: 'file' | 'default';
+  configPath: string;
+}

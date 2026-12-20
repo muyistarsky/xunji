@@ -1,0 +1,12 @@
+# 依赖与构建产物
+node_modules/
+dist/
+release*/
+.tmp/
+
+# 日志与编辑器/系统文件
+*.log
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

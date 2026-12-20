@@ -1,0 +1,91 @@
+{
+  "name": "review-graph",
+  "version": "0.1.0",
+  "private": true,
+  "description": "循迹 / Callgraph Review — 调用图引导的 Git Diff 审查工具（目标语言 Java，实现语言 TypeScript）",
+  "type": "module",
+  "bin": {
+    "rgraph": "dist/cli.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "npm run build:core && npm run build:web",
+    "build:core": "tsc -p tsconfig.build.json",
+    "build:web": "vite build",
+    "desktop:dev": "npm run build && electron .",
+    "dist:win": "npm run build && electron-builder --win --x64",
+    "dev:web": "vite",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "demo:repo": "node scripts/make-demo-repo.mjs",
+    "demo:analyze": "node dist/cli.js analyze --repo .tmp/checkout-api --range main...HEAD --out .tmp/checkout-api/.review-graph/bundle.json",
+    "demo:serve": "node dist/cli.js serve --bundle .tmp/checkout-api/.review-graph/bundle.json --port 4173"
+  },
+  "dependencies": {
+    "commander": "^12.1.0",
+    "picomatch": "^4.0.2",
+    "tree-sitter": "^0.21.1",
+    "tree-sitter-java": "^0.23.5",
+    "yaml": "^2.6.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "@types/picomatch": "^4.0.1",
+    "@types/react": "^19.0.2",
+    "@types/react-dom": "^19.0.2",
+    "@vitejs/plugin-react": "^4.3.4",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "playwright": "^1.49.1",
+    "png-to-ico": "^3.0.2",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.5",
+    "vitest": "^2.1.8"
+  },
+  "main": "dist/electron/main.js",
+  "build": {
+    "appId": "com.xuji.review",
+    "productName": "循迹 Callgraph Review",
+    "copyright": "循迹 Callgraph Review",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist/**/*",
+      "package.json",
+      "!dist/**/*.map",
+      "!**/*.md",
+      "!**/*.ts"
+    ],
+    "asar": true,
+    "asarUnpack": [
+      "node_modules/tree-sitter/**",
+      "node_modules/tree-sitter-java/**"
+    ],
+    "npmRebuild": false,
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "executableName": "xuji-review",
+      "artifactName": "XuJi-Callgraph-Review-${version}.exe",
+      "icon": "build/icon.ico"
+    },
+    "portable": {
+      "artifactName": "XuJi-Callgraph-Review-${version}.exe",
+      "requestExecutionLevel": "user"
+    }
+  },
+  "author": "XuJi Callgraph Review"
+}

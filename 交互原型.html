@@ -1,0 +1,2950 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>循迹 · 调用图审查 — 交互原型</title>
+<style>
+:root{
+  --paper:#F4F2EC;
+  --paper-2:#ECE9E1;
+  --surface:#FCFBF8;
+  --surface-2:#F7F5EF;
+  --panel:#FAF8F3;
+  --ink:#1C2029;
+  --ink-2:#3A404D;
+  --muted:#6C7280;
+  --faint:#989DA7;
+  --border:#DFDBD1;
+  --border-strong:#C8C3B7;
+  --accent:#2557D6;
+  --accent-deep:#1E45AE;
+  --accent-soft:#EEF3FE;
+  --accent-border:#B7C8F5;
+  --add:#1C7C54;
+  --add-bg:#EEF7F2;
+  --add-border:#8FC0A9;
+  --mod:#A8570A;
+  --mod-bg:#FFF7E8;
+  --mod-border:#E3B97B;
+  --del:#B23A2F;
+  --del-bg:#FCEFEC;
+  --del-border:#DCA39B;
+  --ctx:#6A7280;
+  --ctx-bg:#F8F7F3;
+  --ctx-border:#D6D2C8;
+  --cycle:#5B4798;
+  --cycle-bg:#F3F0FA;
+  --cycle-border:#CEC4E7;
+  --shadow-sm:0 1px 2px rgba(28,32,41,.06),0 1px 1px rgba(28,32,41,.03);
+  --shadow-md:0 6px 18px rgba(28,32,41,.09),0 1px 3px rgba(28,32,41,.06);
+  --shadow-drawer:0 24px 70px rgba(28,32,41,.18),0 4px 16px rgba(28,32,41,.08);
+  --sans:"Aptos","Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;
+  --mono:"Cascadia Code","JetBrains Mono","SFMono-Regular",Consolas,"Liberation Mono",monospace;
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{
+  margin:0;font-family:var(--sans);font-size:13px;line-height:1.5;color:var(--ink);
+  background:var(--paper);overflow:hidden;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;
+}
+button{font:inherit;color:inherit;cursor:pointer;background:none;border:none;padding:0}
+button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.mono{font-family:var(--mono)}
+.plus{color:var(--add);font-style:normal}
+.minus{color:var(--del);font-style:normal}
+::-webkit-scrollbar{width:10px;height:10px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:#D5D0C5;border-radius:8px;border:2px solid transparent;background-clip:padding-box}
+::-webkit-scrollbar-thumb:hover{background:#BDB7A9;border:2px solid transparent;background-clip:padding-box}
+
+/* ============ TOPBAR ============ */
+.topbar{
+  height:58px;display:flex;align-items:center;gap:14px;padding:0 18px;background:var(--surface);
+  border-bottom:1px solid var(--border);position:relative;z-index:40;white-space:nowrap;
+}
+.brand{display:flex;align-items:center;gap:10px;flex-shrink:0}
+.brand-mark{width:30px;height:30px;border-radius:9px;background:var(--ink);display:grid;place-items:center;box-shadow:var(--shadow-sm);flex-shrink:0}
+.brand-text{display:flex;flex-direction:column;line-height:1.05;gap:3px}
+.brand-text strong{font-size:16px;font-weight:700;letter-spacing:.04em}
+.brand-text em{font-style:normal;font-size:8px;font-weight:650;letter-spacing:.14em;color:var(--muted);text-transform:uppercase}
+.repo-context{display:flex;align-items:center;gap:8px;padding-left:14px;border-left:1px solid var(--border);min-width:0;overflow:hidden}
+.repo-name{font-weight:650;font-size:12.5px;letter-spacing:-.01em}
+.repo-range{
+  display:inline-flex;align-items:center;gap:5px;font-family:var(--mono);font-size:10.5px;color:var(--ink-2);
+  background:var(--surface-2);border:1px solid var(--border);border-radius:8px;padding:4px 8px;min-width:0;
+}
+.repo-range .arrow{color:var(--faint)}
+.repo-commits{font-family:var(--mono);font-size:10.5px;color:var(--muted)}
+.top-spacer{flex:1 1 auto;min-width:2px}
+.summary{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--ink-2);flex-shrink:0;min-width:0;overflow:hidden}
+.summary .sum-add,.summary .sum-del{font-family:var(--mono);font-weight:650;font-size:11px}
+.summary .sum-sep{width:1px;height:14px;background:var(--border);margin:0 3px;flex-shrink:0}
+.summary .sum-dot{color:var(--faint)}
+.summary .sum-warn{color:#8A4B08;background:#FBF3E4;border:1px solid #E8D4AC;border-radius:6px;padding:1px 5px;font-size:10.5px;font-weight:600}
+.top-actions{display:flex;align-items:center;gap:8px;flex-shrink:0}
+.btn{
+  display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 11px;border:1px solid var(--border);
+  border-radius:9px;background:var(--surface);font-size:12px;font-weight:600;color:var(--ink-2);
+  transition:background .14s,border-color .14s,color .14s;white-space:nowrap;
+}
+.btn:hover{border-color:var(--border-strong);background:#fff;color:var(--ink)}
+.btn svg{width:14px;height:14px;flex-shrink:0}
+.btn.is-active{border-color:var(--accent-border);background:var(--accent-soft);color:var(--accent-deep)}
+
+/* ============ WORKSPACE ============ */
+.workspace{display:flex;height:calc(100vh - 58px);min-height:0;position:relative}
+
+/* ============ SIDEBAR ============ */
+.sidebar{width:296px;min-width:296px;display:flex;flex-direction:column;background:var(--panel);border-right:1px solid var(--border);min-height:0;z-index:6}
+.tabs{display:flex;gap:4px;padding:10px 12px 8px;border-bottom:1px solid var(--border);flex-shrink:0}
+.tab{
+  flex:1;display:flex;align-items:center;justify-content:center;gap:6px;height:34px;border-radius:9px;
+  font-size:12.5px;font-weight:600;color:var(--muted);border:1px solid transparent;transition:background .14s,color .14s;
+}
+.tab b{font-family:var(--mono);font-weight:600;font-size:10px;min-width:18px;height:18px;padding:0 5px;border-radius:6px;background:rgba(28,32,41,.06);display:inline-grid;place-items:center;color:var(--ink-2)}
+.tab:hover{color:var(--ink);background:var(--surface-2)}
+.tab.active{background:#fff;color:var(--ink);box-shadow:var(--shadow-sm);border-color:var(--border)}
+.tab.active b{background:var(--ink);color:#fff}
+.sidebar-body{flex:1;overflow-y:auto;padding:12px 12px 18px;min-height:0}
+.sidebar-foot{
+  flex-shrink:0;display:flex;align-items:center;gap:6px;padding:9px 14px;border-top:1px solid var(--border);
+  font-size:10px;color:var(--muted);letter-spacing:.01em;white-space:nowrap;overflow:hidden;
+}
+.sidebar-foot .foot-note{margin-left:auto;color:var(--faint);flex-shrink:0}
+.foot-dot{width:6px;height:6px;border-radius:50%;background:var(--add);box-shadow:0 0 0 3px rgba(28,124,84,.12);flex-shrink:0}
+.side-intro{font-size:11.5px;line-height:1.65;color:var(--muted);padding:2px 4px 8px}
+.section-head{display:flex;align-items:center;gap:7px;font-size:10.5px;font-weight:650;letter-spacing:.05em;color:var(--muted);margin:14px 4px 7px}
+.section-head:first-of-type{margin-top:6px}
+.sh-count{font-family:var(--mono);font-size:9.5px;font-weight:600;background:rgba(28,32,41,.06);color:var(--ink-2);border-radius:5px;padding:1px 5px}
+.file-group{margin-bottom:12px}
+.file-head{display:flex;align-items:center;gap:7px;padding:0 4px 5px;min-width:0}
+.file-badge{font-family:var(--mono);font-size:8px;font-weight:700;color:#2B5FA8;background:#EAF1FB;border:1px solid #CBDDF4;border-radius:4px;padding:1px 4px;line-height:1.25;flex-shrink:0}
+.file-path{font-family:var(--mono);font-size:10.8px;color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1;min-width:0;letter-spacing:-.01em}
+.file-stat{font-family:var(--mono);font-size:9.5px;display:flex;gap:5px;flex-shrink:0}
+.item-row{
+  width:100%;display:flex;align-items:center;gap:9px;padding:7px 8px;border-radius:9px;text-align:left;
+  border:1px solid transparent;transition:background .12s,border-color .12s;margin-bottom:2px;position:relative;
+}
+.item-row:hover{background:#F1EEE6}
+.item-row.active{background:var(--accent-soft);border-color:var(--accent-border)}
+.item-row.is-hl{background:var(--accent-soft);border-color:var(--accent-border)}
+.glyph{
+  width:24px;height:24px;border-radius:7px;display:grid;place-items:center;font-family:var(--mono);
+  font-weight:700;font-size:13px;flex-shrink:0;border:1px solid transparent;line-height:1;
+}
+.glyph.mod{color:#8B4A06;background:#FBEED4;border-color:#ECD2A6}
+.glyph.add{color:#145C3E;background:#DDF1E6;border-color:#B5DBC8}
+.glyph.del{color:#8E2B22;background:#F9DDD8;border-color:#EDBDB6}
+.glyph.entry{color:#4B5361;background:#EFEDE6;border-color:#DAD5C9;font-size:11px}
+.row-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+.row-name{font-family:var(--mono);font-size:11.8px;font-weight:600;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;letter-spacing:-.015em}
+.row-meta{font-size:10.3px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row-meta.warn{color:var(--mod)}
+.row-side{display:flex;flex-direction:column;align-items:flex-end;gap:2px;flex-shrink:0}
+.row-stat{font-family:var(--mono);font-size:9.5px;display:flex;gap:5px;white-space:nowrap}
+.row-flag{font-size:9px;font-weight:600;color:var(--muted);border:1px solid var(--border);background:var(--surface);border-radius:5px;padding:2px 5px;flex-shrink:0;white-space:nowrap;line-height:1.3}
+.row-flag.folded{color:#6B5A2E;background:#FBF4E3;border-color:#E7D6AF}
+.row-flag.open{color:var(--add);background:var(--add-bg);border-color:#C6E2D4}
+.entry-row.is-hl .row-name{color:var(--accent-deep)}
+.side-hint{font-size:10.5px;color:var(--muted);line-height:1.65;padding:2px 4px 4px;margin:1px 0 6px}
+.side-hint code{font-family:var(--mono);font-size:9.8px;background:rgba(28,32,41,.055);padding:1px 4px;border-radius:4px}
+.side-note{margin-top:12px;padding:10px 4px 0;border-top:1px solid var(--border);font-size:10.5px;color:var(--muted);line-height:1.65}
+.excluded-card{margin-top:12px;border:1px dashed #DAB978;background:#FCF7EC;border-radius:11px;padding:10px 11px}
+.excluded-card.revealed{border-style:solid;border-color:var(--accent-border);background:#F2F6FE}
+.excl-title{display:flex;align-items:center;gap:6px;font-size:11.3px;font-weight:650;color:#7A4A0A}
+.excluded-card.revealed .excl-title{color:var(--accent-deep)}
+.excl-title svg{width:13px;height:13px;flex-shrink:0}
+.excl-path{font-size:10.8px;color:var(--ink-2);margin:6px 0 2px;word-break:break-all;font-family:var(--mono);letter-spacing:-.01em}
+.excl-reason{font-size:10.3px;color:#8B6A34;line-height:1.55}
+.excl-reason code{font-family:var(--mono);font-size:9.6px;background:rgba(168,87,10,.09);padding:1px 4px;border-radius:4px}
+.excl-actions{display:flex;align-items:center;gap:8px;margin-top:8px}
+.excl-hint{font-size:9.8px;color:#947A4C}
+.mini-btn{
+  height:26px;padding:0 9px;border-radius:7px;border:1px solid var(--border);background:var(--surface);
+  font-size:10.5px;font-weight:650;color:var(--ink-2);display:inline-flex;align-items:center;gap:4px;
+  transition:background .14s,border-color .14s,color .14s;white-space:nowrap;flex-shrink:0;
+}
+.mini-btn:hover{border-color:var(--border-strong);background:#fff;color:var(--ink)}
+.mini-btn.primary{background:var(--ink);border-color:var(--ink);color:#fff}
+.mini-btn.primary:hover{background:#2B303B}
+.mini-btn.accent{background:var(--accent);border-color:var(--accent);color:#fff}
+.mini-btn.accent:hover{background:var(--accent-deep)}
+.info-card{border:1px solid var(--border);background:var(--surface-2);border-radius:10px;padding:9px 10px;font-size:10.8px;line-height:1.65;color:var(--muted);margin-top:10px}
+.info-card strong{color:var(--ink-2);font-weight:650}
+.info-card.temp{border-color:var(--accent-border);background:#F3F7FE;color:#35518D;display:flex;justify-content:space-between;align-items:center;gap:8px}
+.excl-row{display:flex;align-items:center;gap:8px;padding:8px;border:1px dashed #DAB978;background:#FCF7EC;border-radius:9px;margin-bottom:6px;transition:background .14s,border-color .14s}
+.excl-row.is-hl{border-color:var(--accent);background:var(--accent-soft)}
+.excl-row-main{flex:1;min-width:0}
+.excl-row .row-name{font-size:10.8px;white-space:normal;overflow:visible;text-overflow:clip;line-height:1.45;word-break:break-word}
+.excl-row .row-meta{font-size:10px;color:#8B6A34;margin-top:2px;white-space:normal;line-height:1.45}
+.iso-row .row-name{font-size:11.5px}
+.iso-row.is-temp-row{border:1px dashed #D9B77A;background:#FCF7EC}
+.iso-row.is-temp-row.active{background:#FCF3E3;border-color:#C99A4A}
+.iso-row.is-temp-row.is-ruleoff{border-style:solid;border-color:var(--border);background:transparent}
+
+/* ============ GRAPH WRAP ============ */
+.graph-wrap{flex:1;min-width:0;position:relative;background:var(--paper);overflow:hidden;isolation:isolate}
+.viewport{
+  position:absolute;inset:0;overflow:hidden;cursor:grab;touch-action:none;background-color:var(--paper);
+  background-image:radial-gradient(circle at 1px 1px,#D5D0C4 1.05px,transparent 1.35px);
+  background-size:24px 24px;background-position:0 0;
+}
+.viewport.dragging{cursor:grabbing}
+.world{position:absolute;left:0;top:0;width:1200px;height:720px;transform-origin:0 0;will-change:transform}
+#edge-layer{position:absolute;left:0;top:0;width:1200px;height:720px;overflow:visible;pointer-events:none}
+#label-layer,#overlay-layer{position:absolute;inset:0;pointer-events:none}
+#node-layer{position:absolute;inset:0;pointer-events:none}
+.node{pointer-events:auto}
+
+/* ============ NODES ============ */
+.node{
+  position:absolute;display:flex;flex-direction:column;justify-content:space-between;padding:8px 11px 8px 13px;
+  border-radius:11px;border:1px solid var(--ctx-border);background:var(--ctx-bg);color:var(--ink);text-align:left;
+  box-shadow:var(--shadow-sm);overflow:hidden;cursor:pointer;
+  transition:box-shadow .15s,border-color .15s,opacity .18s,transform .15s;
+}
+.node:hover{border-color:#A9A396;box-shadow:var(--shadow-md);transform:translateY(-1px);z-index:5}
+.node::before{content:"";position:absolute;left:0;top:11px;bottom:11px;width:3px;border-radius:0 3px 3px 0;background:var(--status-color,transparent)}
+.node.state-context{background:rgba(252,251,248,.92);border-color:#D7D3C9}
+.node.state-context::before{display:none}
+.node.state-modified{--status-color:#B8660D;background:#FFFAF0;border-color:#D9B578}
+.node.state-added{--status-color:#1C7C54;background:#F2FAF5;border-color:#8FBEAA}
+.node.state-deleted{--status-color:#B23A2F;background:#FDF3F1;border:1.2px dashed #D49A91}
+.node.state-deleted .n-name{text-decoration:line-through;text-decoration-thickness:1px;text-decoration-color:rgba(178,58,47,.52)}
+.node.is-selected{outline:2.5px solid var(--accent);outline-offset:2px;box-shadow:0 0 0 6px rgba(37,87,214,.12),var(--shadow-md);z-index:4}
+.node.is-temp{background:#F5F9FF;border:1.2px dashed #7F9EE0;--status-color:var(--accent)}
+.node.is-temp::before{display:block;background:var(--accent)}
+.node.dim{opacity:.15;filter:saturate(.55)}
+.node.is-hl-root{outline:2.5px solid var(--accent);outline-offset:2px;box-shadow:0 0 0 6px rgba(37,87,214,.12),var(--shadow-md);z-index:4}
+.n-top{display:flex;align-items:center;justify-content:space-between;gap:6px;height:15px;min-width:0}
+.n-owner{font-size:10.2px;color:var(--muted);letter-spacing:.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600;line-height:15px}
+.n-name{font-family:var(--mono);font-size:13px;font-weight:650;letter-spacing:-.025em;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block;margin-top:1px}
+.node.is-temp .n-name{font-size:11.6px;font-weight:600;letter-spacing:-.015em}
+.n-bot{display:flex;align-items:center;justify-content:space-between;gap:6px;height:14px;min-width:0}
+.n-file{font-family:var(--mono);font-size:9.8px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;letter-spacing:-.015em;line-height:14px}
+.n-stat{font-family:var(--mono);font-size:9.8px;display:flex;gap:4px;flex-shrink:0;white-space:nowrap;line-height:14px}
+.nbadge{display:inline-flex;align-items:center;gap:2px;font-size:9.2px;font-weight:700;line-height:1;padding:3px 6px;border-radius:999px;white-space:nowrap;flex-shrink:0;border:1px solid transparent}
+.nbadge.mod{color:#8B4A06;background:#FBEED4;border-color:#EBD0A0}
+.nbadge.add{color:#145C3E;background:#DDF1E6;border-color:#B5DBC8}
+.nbadge.del{color:#8E2B22;background:#F9DDD8;border-color:#EDBDB6}
+.ntag{font-size:9.2px;font-weight:600;color:#565D69;background:#EFEDE6;border:1px solid #DAD5C9;border-radius:999px;padding:3px 6px;line-height:1;white-space:nowrap;flex-shrink:0}
+.ntag.cycle{color:var(--cycle);background:var(--cycle-bg);border-color:var(--cycle-border)}
+.ntag.temp{color:var(--accent-deep);background:var(--accent-soft);border-color:var(--accent-border)}
+.fold-node{display:flex;flex-direction:row;align-items:center;gap:9px;padding:0 11px;background:#F9F7F1;border:1.2px dashed #A9A395;border-radius:11px;cursor:pointer;box-shadow:none}
+.fold-node::before{display:none}
+.fold-node:hover{border-color:var(--accent);background:#F3F6FD;box-shadow:var(--shadow-sm);transform:translateY(-1px)}
+.fold-icon{width:28px;height:28px;border-radius:8px;background:#fff;border:1px solid var(--border);display:grid;place-items:center;font-family:var(--mono);font-weight:700;font-size:15px;color:var(--ink-2);flex-shrink:0;letter-spacing:.5px;line-height:1;padding-bottom:3px}
+.fold-text{display:flex;flex-direction:column;gap:2px;text-align:left;min-width:0;flex:1}
+.fold-title{font-size:12px;font-weight:650;color:var(--ink);white-space:nowrap;letter-spacing:-.01em}
+.fold-sub{font-size:10px;color:var(--muted);white-space:nowrap}
+.fold-arrow{color:var(--faint);font-size:15px;margin-left:auto;line-height:1}
+
+/* ============ EDGES ============ */
+.edge{fill:none;stroke:#8C94A3;stroke-width:1.55;stroke-linecap:round}
+.edge.st-existing{marker-end:url(#arr-existing)}
+.edge.st-added{stroke:var(--add);stroke-width:1.9;marker-end:url(#arr-added)}
+.edge.st-removed{stroke:var(--del);stroke-width:1.65;stroke-dasharray:8 5;stroke-linecap:butt;marker-end:url(#arr-removed)}
+.edge.st-removed.conf-inferred{stroke-dasharray:8 5;stroke-linecap:butt}
+.edge.conf-inferred{stroke-dasharray:1.6 5.4;stroke-linecap:round}
+.edge.is-temp-edge{stroke:var(--accent);stroke-dasharray:5 4;stroke-linecap:round;marker-end:url(#arr-accent)}
+.edge.is-hl{stroke:var(--accent)!important;stroke-width:2.6!important;stroke-dasharray:none!important;stroke-linecap:round;opacity:1!important;marker-end:url(#arr-accent)}
+.edge.dim{opacity:.12}
+.elabel{
+  position:absolute;transform:translate(-50%,-50%);font-family:var(--mono);font-size:9.5px;line-height:1;padding:4px 7px;
+  border-radius:999px;background:var(--surface);border:1px solid var(--border);color:var(--muted);white-space:nowrap;
+  box-shadow:0 1px 2px rgba(28,32,41,.05);pointer-events:none;z-index:2;letter-spacing:-.015em;transition:opacity .18s;
+}
+.elabel.add{color:#145C3E;border-color:#B5DBC8;background:#F4FBF7}
+.elabel.del{color:#8E2B22;border-color:#EDBDB6;background:#FEF6F4}
+.elabel.cyc{color:var(--cycle);border-color:var(--cycle-border);background:var(--cycle-bg)}
+.elabel.add.cyc{color:#145C3E;border-color:#BCC7E3;background:#F5FAF7}
+.elabel.temp{color:var(--accent-deep);border-color:var(--accent-border);background:var(--accent-soft)}
+.elabel.dim{opacity:.12}
+.elabel.hl{color:var(--accent-deep);border-color:var(--accent-border);background:var(--accent-soft);opacity:1}
+
+/* ============ OVERLAY CHIPS IN WORLD ============ */
+.boundary-chip{
+  position:absolute;display:inline-flex;align-items:center;justify-content:center;gap:5px;height:26px;padding:0 8px;
+  border-radius:8px;font-size:10px;font-weight:600;line-height:1;border:1px solid #DFC18B;background:#FFF8EA;color:#7C4B0B;
+  box-shadow:0 1px 2px rgba(28,32,41,.05);pointer-events:auto;white-space:nowrap;transition:background .14s,border-color .14s;z-index:3;
+}
+.boundary-chip:hover{background:#FFF2D9;border-color:#C99A4A}
+.boundary-chip svg{width:12px;height:12px;flex-shrink:0}
+.boundary-chip.revealed{border-color:var(--accent-border);background:var(--accent-soft);color:var(--accent-deep)}
+.boundary-chip.revealed:hover{background:#E3ECFD}
+.boundary-chip.dim{opacity:.16;pointer-events:none}
+.collapse-chip{
+  position:absolute;display:inline-flex;align-items:center;justify-content:center;gap:5px;height:28px;padding:0 10px;
+  border-radius:8px;border:1px solid var(--border);background:var(--surface);font-size:10.5px;font-weight:600;color:var(--ink-2);
+  box-shadow:var(--shadow-sm);pointer-events:auto;gap:5px;white-space:nowrap;transition:border-color .14s,color .14s;z-index:3;
+}
+.collapse-chip:hover{border-color:var(--accent-border);color:var(--accent-deep);background:#F6F9FF}
+.collapse-chip svg{width:11px;height:11px;flex-shrink:0}
+.cycle-pill{
+  position:absolute;display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 9px;border-radius:999px;
+  background:var(--cycle-bg);border:1px solid var(--cycle-border);color:var(--cycle);font-size:10px;font-weight:600;
+  white-space:nowrap;pointer-events:none;box-shadow:0 1px 2px rgba(28,32,41,.04);z-index:2;transition:opacity .18s;
+}
+.cycle-pill .cp-sub{font-weight:500;opacity:.78;padding-left:6px;border-left:1px solid rgba(91,71,152,.22)}
+.cycle-pill.dim{opacity:.25}
+
+/* ============ GRAPH CHROME ============ */
+.graph-toolbar{
+  position:absolute;left:14px;top:14px;z-index:8;display:flex;align-items:center;gap:2px;height:38px;padding:0 5px;
+  background:rgba(252,251,248,.97);border:1px solid var(--border);border-radius:11px;box-shadow:var(--shadow-sm);
+}
+.tb-btn{width:28px;height:28px;border-radius:7px;display:grid;place-items:center;color:var(--ink-2);font-size:16px;font-weight:600;line-height:1}
+.tb-btn:hover{background:var(--surface-2);color:var(--ink)}
+.tb-btn svg{width:15px;height:15px}
+.tb-zoom{font-family:var(--mono);font-size:10px;min-width:42px;text-align:center;color:var(--ink-2);font-weight:600;cursor:default}
+.tb-sep{width:1px;height:18px;background:var(--border);margin:0 4px;flex-shrink:0}
+.seg{display:inline-flex;align-items:center;gap:2px;background:var(--paper);border:1px solid var(--border);border-radius:8px;padding:2px}
+.seg button{height:24px;padding:0 9px;border-radius:6px;font-size:10.5px;font-weight:600;color:var(--muted);white-space:nowrap;transition:background .14s,color .14s,box-shadow .14s}
+.seg button:hover{color:var(--ink)}
+.seg button.active{background:#fff;color:var(--ink);box-shadow:0 1px 2px rgba(28,32,41,.12)}
+.legend{
+  position:absolute;left:14px;bottom:14px;z-index:7;display:flex;align-items:center;gap:11px;min-height:34px;padding:6px 12px;
+  background:rgba(252,251,248,.96);border:1px solid var(--border);border-radius:10px;box-shadow:var(--shadow-sm);
+  font-size:10.3px;color:var(--ink-2);pointer-events:none;white-space:nowrap;max-width:calc(100% - 28px);flex-wrap:wrap;row-gap:4px;
+}
+.lg-group{display:inline-flex;align-items:center;gap:9px}
+.lg-item{display:inline-flex;align-items:center;gap:4px}
+.lg-glyph{width:15px;height:15px;border-radius:4px;display:inline-grid;place-items:center;font-family:var(--mono);font-size:9px;font-weight:700;border:1px solid;line-height:1}
+.lg-glyph.mod{color:#8B4A06;background:#FBEED4;border-color:#ECD2A6}
+.lg-glyph.add{color:#145C3E;background:#DDF1E6;border-color:#B5DBC8}
+.lg-glyph.del{color:#8E2B22;background:#F9DFDA;border-color:#E6B5AD;border-style:dashed}
+.lg-glyph.ctx{color:#6A7280;background:#F7F5EF;border-color:#D6D2C8}
+.lg-line{width:24px;height:0;border-top:2px solid #8C94A3;display:inline-block;flex-shrink:0}
+.lg-line.add{border-color:var(--add)}
+.lg-line.del{border-top-style:dashed;border-color:var(--del)}
+.lg-line.inf{border-color:var(--add);border-top-style:dotted;border-width:2.5px}
+.lg-line.cyc{border-color:var(--cycle);border-top-style:dashed}
+.lg-cycle{color:var(--cycle);font-weight:700;font-family:var(--mono);font-size:11px;line-height:1}
+.lg-sep{width:1px;height:16px;background:var(--border);flex-shrink:0}
+.highlight-bar{
+  position:absolute;right:14px;top:14px;z-index:8;display:none;align-items:center;gap:8px;height:38px;padding:0 6px 0 9px;
+  background:#F2F6FE;border:1px solid var(--accent-border);border-radius:11px;box-shadow:var(--shadow-sm);
+  font-size:11.3px;color:var(--accent-deep);max-width:min(560px,calc(100% - 330px));white-space:nowrap;
+}
+.highlight-bar.show{display:flex}
+.hl-icon{width:19px;height:19px;border-radius:6px;background:var(--accent);color:#fff;display:grid;place-items:center;flex-shrink:0;font-family:var(--mono);font-size:11px;font-weight:700;line-height:1}
+.hl-text{overflow:hidden;text-overflow:ellipsis;min-width:0}
+.hl-text b{font-family:var(--mono);font-weight:650;font-size:10.8px;letter-spacing:-.01em}
+.hl-stat{color:#4F67A0;font-size:10.3px;flex-shrink:0}
+.hl-clear{flex-shrink:0;height:26px;padding:0 9px;border-radius:7px;background:#fff;border:1px solid var(--accent-border);font-size:10.3px;font-weight:650;color:var(--accent-deep)}
+.hl-clear:hover{background:var(--accent-soft)}
+
+/* ============ DRAWER ============ */
+.drawer{
+  position:absolute;right:12px;top:12px;bottom:12px;width:min(486px,calc(100% - 24px));background:var(--surface);
+  border:1px solid var(--border);border-radius:15px;box-shadow:var(--shadow-drawer);z-index:20;display:flex;flex-direction:column;
+  overflow:hidden;transform:translateX(calc(100% + 28px));opacity:0;pointer-events:none;
+  transition:transform .28s cubic-bezier(.2,.75,.2,1),opacity .2s ease;
+}
+.drawer.open{transform:none;opacity:1;pointer-events:auto}
+.dr-head{flex-shrink:0;padding:13px 15px 11px;border-bottom:1px solid var(--border);background:var(--surface)}
+.dr-topline{display:flex;align-items:center;gap:6px;min-width:0;min-height:24px}
+.pill{display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 8px;border-radius:999px;font-size:10.3px;font-weight:650;border:1px solid transparent;white-space:nowrap;flex-shrink:0;line-height:1}
+.pill b{font-family:var(--mono);font-size:10px;font-weight:700}
+.pill.mod{color:#8B4A06;background:#FBEED4;border-color:#EBD0A0}
+.pill.add{color:#145C3E;background:#DDF1E6;border-color:#B5DBC8}
+.pill.del{color:#8E2B22;background:#F9DDD8;border-color:#EDBDB6}
+.pill.ctx{color:#565D69;background:#EFEDE6;border-color:#DAD5C9}
+.pill.warn{color:#7C4B0B;background:#FCF3E1;border-color:#E4CC9D}
+.pill.accent{color:var(--accent-deep);background:var(--accent-soft);border-color:var(--accent-border)}
+.dr-file{font-size:10.3px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;letter-spacing:-.01em}
+.icon-close{margin-left:auto;width:28px;height:28px;border-radius:8px;display:grid;place-items:center;color:var(--muted);font-size:18px;line-height:1;flex-shrink:0}
+.icon-close:hover{background:var(--surface-2);color:var(--ink)}
+.dr-title{margin-top:9px;display:flex;flex-direction:column;gap:1px}
+.dr-kicker{font-size:10.3px;color:var(--muted);font-weight:600;letter-spacing:.02em}
+.dr-name{margin:0;font-family:var(--mono);font-size:20px;font-weight:650;letter-spacing:-.035em;line-height:1.25;word-break:break-word}
+.dr-sig{margin-top:7px;font-size:10.8px;line-height:1.6;color:var(--ink-2);background:var(--surface-2);border:1px solid var(--border);border-radius:8px;padding:6px 8px;white-space:pre-wrap;word-break:break-word}
+.dr-chips{display:flex;flex-wrap:wrap;gap:5px;margin-top:8px}
+.chip{display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 7px;border-radius:6px;border:1px solid var(--border);background:var(--surface);font-size:9.8px;color:var(--muted);white-space:nowrap;line-height:1}
+.chip.stat{font-family:var(--mono);background:#FBFAF6}
+.chip.cyc{color:var(--cycle);border-color:var(--cycle-border);background:var(--cycle-bg)}
+.chip.warn{color:#7C4B0B;border-color:#E4CC9D;background:#FCF3E1}
+.chip.accent{color:var(--accent-deep);border-color:var(--accent-border);background:var(--accent-soft)}
+.dr-scroll{flex:1;overflow-y:auto;min-height:0;padding:13px 15px 16px}
+.diff-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;flex-wrap:wrap}
+.diff-caption{font-size:10px;color:var(--muted)}
+.diff-shell{border:1px solid var(--border);border-radius:10px;overflow:hidden;background:#FDFCF9}
+.diff-meta{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 9px;background:#F3F1EA;border-bottom:1px solid var(--border);font-family:var(--mono);font-size:9.3px;color:var(--muted);white-space:nowrap;overflow:hidden}
+.diff-meta .dpath{overflow:hidden;text-overflow:ellipsis;color:var(--ink-2)}
+.diff-view{overflow-x:hidden;font-family:var(--mono);font-size:11px;line-height:1.62;padding:4px 0 6px}
+.diff-row{display:grid;grid-template-columns:34px 34px 15px minmax(0,1fr);align-items:start;width:100%;white-space:pre-wrap}
+.diff-row .ln{font-size:9.6px;color:#A2A4A0;text-align:right;padding-right:7px;user-select:none;line-height:inherit}
+.diff-row .sg{font-size:10.3px;color:#989A96;text-align:center;user-select:none;line-height:inherit}
+.diff-row code{font-family:inherit;font-size:inherit;color:#282D36;padding:0 12px 0 2px;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}
+.diff-row.plain .sg{visibility:hidden}
+/* 行内差异：整行保留浅底色，真正变化的 token 用深一档底色 + 下边线 + 加粗 */
+.diff-row code del.inl,.diff-row code ins.inl{text-decoration:none;border-radius:2px;padding:1px 0;font-weight:650;-webkit-box-decoration-break:clone;box-decoration-break:clone}
+.diff-row.del code del.inl{background:#F2B7AE;color:#5C150F;box-shadow:inset 0 -1px 0 #C9675A}
+.diff-row.add code ins.inl{background:#A9DCC0;color:#0D3F29;box-shadow:inset 0 -1px 0 #3F9470}
+.diff-row.add{background:#EAF5EF}
+.diff-row.add .ln{color:#5C8E75}
+.diff-row.add .sg{color:#1C7C54;font-weight:700}
+.diff-row.del{background:#FBEDEA}
+.diff-row.del .ln{color:#B77F77}
+.diff-row.del .sg{color:#B23A2F;font-weight:700}
+.diff-row.hunk{display:block;width:auto;background:#F2EFE7;color:#7B7466;font-size:9.6px;padding:4px 10px;border-top:1px solid #E8E4DA;border-bottom:1px solid #E8E4DA;margin:4px 0;white-space:pre-wrap;overflow-wrap:anywhere}
+.tok-kw{color:#7A3E9D}
+.tok-str{color:#96501D}
+.tok-num{color:#1A6C8C}
+.tok-com{color:#8B8E94;font-style:italic}
+.tok-typ{color:#1E5B4A}
+.diff-empty{padding:26px 18px;text-align:center;font-size:11.3px;color:var(--muted);line-height:1.7}
+.dr-callout{display:flex;gap:8px;padding:9px 10px;border-radius:9px;border:1px solid var(--border);background:var(--surface-2);font-size:11px;line-height:1.65;color:var(--muted);margin-top:12px}
+.dr-callout svg{width:14px;height:14px;flex-shrink:0;margin-top:2px;color:var(--muted)}
+.dr-callout.warn{border-color:#E6D1A8;background:#FCF6EA;color:#7D5A22}
+/* 上下文 / 入口节点只读源码：单列行号、无增删底色，与 diff 区视觉区分 */
+.code-block{margin-top:15px}
+.code-wrap{border:1px solid var(--border);border-radius:10px;overflow:hidden;background:#FDFCF9}
+.code-head{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 9px;background:#F3F1EA;border-bottom:1px solid var(--border);font-family:var(--mono);font-size:9.3px;color:var(--muted);white-space:nowrap;overflow:hidden}
+.code-head .cpath{overflow:hidden;text-overflow:ellipsis;color:var(--ink-2)}
+.code-head .ctag{flex-shrink:0;display:inline-flex;align-items:center;gap:5px;font-family:var(--sans);font-size:9px;color:var(--muted);border:1px solid var(--border);background:var(--surface);border-radius:999px;padding:1px 7px;line-height:1.5}
+.code-head .ctag b{width:5px;height:5px;border-radius:50%;background:#AEB3BC;display:block}
+.code-body{overflow-x:hidden;font-family:var(--mono);font-size:11px;line-height:1.62;padding:4px 0 6px}
+.code-row{display:grid;grid-template-columns:36px minmax(0,1fr);align-items:start;width:100%;white-space:pre-wrap}
+.code-row .ln{font-size:9.6px;color:#A2A4A0;text-align:right;padding-right:8px;user-select:none;line-height:inherit}
+.code-row code{font-family:inherit;font-size:inherit;color:#282D36;padding:0 12px 0 3px;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}
+.rel-block{margin-top:15px}
+.rel-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:8px}
+.rel-head strong{font-size:12px;font-weight:650;color:var(--ink)}
+.rel-head span{font-size:9.8px;color:var(--muted)}
+.rel-group{margin-bottom:9px}
+.rel-label{display:flex;align-items:center;gap:6px;font-size:10.2px;color:var(--muted);margin-bottom:5px;font-weight:600}
+.rel-label b{font-family:var(--mono);font-weight:600;background:rgba(28,32,41,.06);border-radius:4px;padding:1px 5px;font-size:9.2px;color:var(--ink-2)}
+.rel-list{display:flex;flex-direction:column;gap:3px}
+.rel-row{display:flex;align-items:center;gap:7px;width:100%;text-align:left;padding:6px 8px;border:1px solid transparent;border-radius:8px;background:var(--surface-2);transition:background .13s,border-color .13s}
+button.rel-row:hover{background:#fff;border-color:var(--border)}
+.rel-row .r-arrow{color:var(--faint);font-family:var(--mono);font-size:11px;width:14px;flex-shrink:0;text-align:center}
+.rel-row .r-name{font-family:var(--mono);font-size:10.6px;font-weight:600;color:var(--ink-2);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;letter-spacing:-.015em}
+.rel-row.is-hidden .r-name{color:var(--muted);text-decoration:line-through;text-decoration-color:#C7A6A0}
+.rel-badges{display:flex;gap:4px;flex-shrink:0}
+.mini-pill{font-size:8.8px;font-weight:650;padding:2px 5px;border-radius:5px;border:1px solid var(--border);line-height:1.3;white-space:nowrap}
+.mini-pill.add{color:#145C3E;border-color:#B5DBC8;background:#F1FAF5}
+.mini-pill.del{color:#8E2B22;border-color:#EDBDB6;background:#FDF4F2}
+.mini-pill.cyc{color:var(--cycle);border-color:var(--cycle-border);background:var(--cycle-bg)}
+.mini-pill.muted{color:var(--muted);background:var(--surface-2)}
+.mini-pill.acc{color:var(--accent-deep);border-color:var(--accent-border);background:var(--accent-soft)}
+.rel-empty{font-size:10.8px;color:var(--muted);line-height:1.65;padding:8px 9px;border:1px dashed var(--border);border-radius:8px;background:var(--surface-2)}
+.dr-foot{flex-shrink:0;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 12px;border-top:1px solid var(--border);background:var(--surface)}
+.ghost-btn{height:30px;padding:0 10px;border-radius:8px;border:1px solid var(--border);background:var(--surface);font-size:10.8px;font-weight:600;color:var(--ink-2);display:inline-flex;align-items:center;gap:4px;white-space:nowrap;transition:background .13s,border-color .13s}
+.ghost-btn:hover{border-color:var(--border-strong);background:#fff;color:var(--ink)}
+.ghost-btn:disabled{opacity:.38;cursor:default;background:var(--surface)}
+.ghost-btn:disabled:hover{border-color:var(--border);color:var(--ink-2)}
+.primary-btn{height:30px;padding:0 13px;border-radius:8px;background:var(--ink);border:1px solid var(--ink);color:#fff;font-size:10.8px;font-weight:650;display:inline-flex;align-items:center;gap:5px;white-space:nowrap;transition:background .13s}
+.primary-btn:hover{background:#2B303B}
+.dr-pos{font-family:var(--mono);font-size:10.2px;color:var(--muted);display:inline-flex;align-items:center;gap:5px}
+.dr-pos b{color:var(--ink);font-weight:650}
+.esc-hint{font-family:var(--sans);font-size:9.3px;color:var(--faint);border:1px solid var(--border);border-radius:4px;padding:1px 4px;background:var(--surface-2);margin-left:3px}
+.cfg-title{margin:9px 0 0;font-size:17px;font-weight:700;letter-spacing:-.015em;line-height:1.35}
+.cfg-lead{margin:6px 0 0;font-size:11px;line-height:1.65;color:var(--muted)}
+.cfg-card{border:1px solid var(--border);border-radius:11px;padding:11px 12px;background:#FDFCF9;margin-top:10px}
+.cfg-row{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+.cfg-name{font-size:11.8px;font-weight:650;color:var(--ink);line-height:1.55}
+.cfg-name code{font-family:var(--mono);font-size:9.6px;font-weight:500;color:var(--muted);background:var(--surface-2);border:1px solid var(--border);padding:1px 4px;border-radius:4px;margin-left:3px;white-space:nowrap}
+.cfg-desc{font-size:10.8px;line-height:1.6;color:var(--muted);margin-top:3px}
+.cfg-effect{margin-top:9px;padding-top:8px;border-top:1px dashed var(--border);font-size:10.2px;color:var(--muted);display:flex;align-items:center;gap:5px;line-height:1.5}
+.cfg-effect.off{color:#8B6A34}
+/* 规则列表：逐条展示，可编辑 / 删除 / 添加 */
+.rule-list{margin-top:9px;display:flex;flex-direction:column;gap:4px}
+.rule-row{display:flex;align-items:center;gap:6px;min-height:30px;padding:3px 4px 3px 8px;border:1px solid var(--border);border-radius:8px;background:var(--surface);transition:border-color .13s,background .13s}
+.rule-row:hover{border-color:var(--border-strong);background:#fff}
+.rule-pat{flex:1;min-width:0;font-family:var(--mono);font-size:10.4px;color:var(--ink-2);letter-spacing:-.01em;overflow-wrap:anywhere;line-height:1.5;padding:2px 0}
+.rule-empty{font-size:10px;color:var(--muted);line-height:1.55;padding:4px 2px 1px}
+.rule-actions{display:flex;gap:2px;flex-shrink:0}
+.rule-act{width:25px;height:25px;border-radius:6px;display:grid;place-items:center;color:var(--muted);transition:background .13s,color .13s}
+.rule-act:hover{background:var(--surface-2);color:var(--ink)}
+.rule-act.danger:hover{background:#FBEDEA;color:#9B3E35}
+.rule-act.ok:hover{background:#EAF5EF;color:#1C7C54}
+.rule-act svg{width:13px;height:13px}
+.rule-row.is-editing{align-items:flex-start;padding:5px 4px 6px 8px;border-color:var(--accent-border);background:#fff;box-shadow:0 0 0 2px var(--accent-soft)}
+.rule-edit-main{flex:1;min-width:0}
+.rule-input{width:100%;height:26px;border:1px solid var(--border);border-radius:6px;background:var(--surface);padding:0 7px;font-family:var(--mono);font-size:10.4px;color:var(--ink);outline:none;letter-spacing:-.01em}
+.rule-input:focus{border-color:var(--accent-border);box-shadow:0 0 0 2px var(--accent-soft)}
+.rule-input.invalid{border-color:#D49A91;box-shadow:0 0 0 2px #FBEDEA}
+.rule-err{font-size:9.8px;color:#9B3E35;line-height:1.5;margin-top:3px;padding-left:1px}
+.rule-err:empty{display:none}
+.rule-add{display:inline-flex;align-items:center;gap:4px;height:26px;padding:0 7px;border:1px dashed var(--border-strong);border-radius:7px;font-size:10px;font-weight:600;color:var(--muted);background:transparent;transition:border-color .13s,color .13s,background .13s}
+.rule-add:hover{color:var(--ink);border-color:var(--accent-border);background:var(--accent-soft)}
+.rule-add svg{width:11px;height:11px}
+.cfg-rule-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:7px}
+.cfg-rule-count{font-size:9.6px;color:var(--faint);font-family:var(--mono)}
+.switch{width:36px;height:21px;border-radius:999px;background:#C9C5BA;border:1px solid #BDB8AB;position:relative;flex-shrink:0;transition:background .18s,border-color .18s;margin-top:1px}
+.switch span{position:absolute;left:2px;top:2px;width:15px;height:15px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.2);transition:transform .18s}
+.switch.on{background:var(--ink);border-color:var(--ink)}
+.switch.on span{transform:translateX(15px)}
+.cfg-foot-note{font-size:9.8px;color:var(--muted);line-height:1.55;padding:10px 2px 0}
+.cfg-foot-note code{font-family:var(--mono);font-size:9.4px;background:var(--surface-2);border:1px solid var(--border);border-radius:4px;padding:0 3px}
+
+/* ============ TOAST ============ */
+.toast{
+  position:fixed;left:50%;bottom:74px;transform:translate(-50%,8px);background:#FDFCF9;border:1px solid var(--border-strong);
+  box-shadow:var(--shadow-md);border-radius:10px;padding:8px 13px;font-size:11.3px;font-weight:600;color:var(--ink);
+  opacity:0;pointer-events:none;transition:opacity .18s,transform .18s;z-index:80;white-space:nowrap;max-width:80vw;overflow:hidden;text-overflow:ellipsis;
+}
+.toast.show{opacity:1;transform:translate(-50%,0)}
+
+/* ============ RESPONSIVE ============ */
+@media (max-width:1320px){
+  .sidebar{width:282px;min-width:282px}
+  .repo-commits{display:none}
+}
+@media (max-width:1180px){
+  .sidebar{width:266px;min-width:266px}
+  .topbar{gap:10px;padding:0 12px}
+  .brand-text em{display:none}
+  .summary .sum-hide{display:none}
+  .legend{gap:8px;font-size:9.8px;padding:6px 10px}
+}
+@media (max-width:1020px){
+  .sidebar{width:244px;min-width:244px}
+  .sidebar-body{padding:10px 8px 16px}
+  .repo-name{display:none}
+  .summary .sum-seed{display:none}
+  .btn{padding:0 9px;font-size:11px}
+  .highlight-bar{max-width:calc(100% - 316px)}
+}
+@media (prefers-reduced-motion:reduce){
+  *{transition-duration:.01ms!important;animation-duration:.01ms!important}
+}
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand" aria-label="循迹 Callgraph Review">
+    <span class="brand-mark" aria-hidden="true">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
+        <path d="M5 17.5 L10.2 7.2 L19 15.2" stroke="#FBF8F1" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+        <circle cx="5" cy="17.5" r="2.2" fill="#FBF8F1"/>
+        <circle cx="10.2" cy="7.2" r="2.2" fill="#FFC46B"/>
+        <circle cx="19" cy="15.2" r="2.2" fill="#FBF8F1"/>
+      </svg>
+    </span>
+    <span class="brand-text"><strong>循迹</strong><em>callgraph review</em></span>
+  </div>
+  <div class="repo-context" aria-label="审查范围">
+    <span class="repo-name">acme/checkout-api</span>
+    <span class="repo-range">
+      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="4" cy="3.5" r="1.7" stroke="currentColor" stroke-width="1.2"/><circle cx="4" cy="12.5" r="1.7" stroke="currentColor" stroke-width="1.2"/><circle cx="12" cy="5.5" r="1.7" stroke="currentColor" stroke-width="1.2"/><path d="M4 5.2v5.6M4 9.2c0-1.8 1.8-2.2 3.5-2.2H8c1.5 0 2.3-.5 2.3-1.2" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>
+      main <span class="arrow">←</span> feat/coupon-stack
+    </span>
+    <span class="repo-commits">a17c2f4..9d81be0</span>
+  </div>
+  <div class="top-spacer"></div>
+  <div class="summary" id="top-summary"></div>
+  <div class="top-actions">
+    <button class="btn" data-action="reset" title="恢复默认视图与配置">
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.2 6.2A5.5 5.5 0 1 0 13.5 9"/><path d="M13.4 2.8v3.6H9.8"/></svg>
+      重置
+    </button>
+    <button class="btn" id="config-btn" data-action="open-config" title="配置上游与变更对象的排除规则">
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" aria-hidden="true"><path d="M2.2 4.5h6.4M11.8 4.5h2M2.2 11.5h2M7.8 11.5h6"/><circle cx="10.3" cy="4.5" r="1.6"/><circle cx="5.8" cy="11.5" r="1.6"/></svg>
+      排除规则
+    </button>
+  </div>
+</header>
+
+<div class="workspace">
+  <aside class="sidebar" id="sidebar" aria-label="审查导航"></aside>
+  <main class="graph-wrap" id="graph-wrap">
+    <div class="viewport" id="viewport" aria-label="调用图画布">
+      <div class="world" id="world">
+        <svg id="edge-layer" viewBox="0 0 1200 720" aria-hidden="true"></svg>
+        <div id="label-layer"></div>
+        <div id="node-layer"></div>
+        <div id="overlay-layer"></div>
+      </div>
+    </div>
+
+    <div class="graph-toolbar" role="toolbar" aria-label="画布工具">
+      <button class="tb-btn" data-action="zoom-out" title="缩小" aria-label="缩小">−</button>
+      <span class="tb-zoom" id="zoom-label">100%</span>
+      <button class="tb-btn" data-action="zoom-in" title="放大" aria-label="放大">+</button>
+      <span class="tb-sep"></span>
+      <button class="tb-btn" data-action="fit" title="适应画布" aria-label="适应画布">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.500 10v3.5H10M6 13.500H2.5V10"/></svg>
+      </button>
+      <span class="tb-sep"></span>
+      <div class="seg" role="group" aria-label="上游展开范围">
+        <button data-view="focus" id="view-focus" title="仅展开变更上游 2 跳以内的入口；更远的入口折叠为计数节点">聚焦 2 跳</button>
+        <button data-view="all" id="view-all" title="展开全部上游入口">全部入口</button>
+      </div>
+    </div>
+
+    <div class="legend" aria-label="图例">
+      <div class="lg-group">
+        <span class="lg-item"><i class="lg-glyph mod">~</i>修改</span>
+        <span class="lg-item"><i class="lg-glyph add">+</i>新增</span>
+        <span class="lg-item"><i class="lg-glyph del">−</i>删除</span>
+        <span class="lg-item"><i class="lg-glyph ctx">·</i>上下文</span>
+      </div>
+      <span class="lg-sep"></span>
+      <div class="lg-group">
+        <span class="lg-item"><i class="lg-line"></i>原有</span>
+        <span class="lg-item"><i class="lg-line add"></i>新增</span>
+        <span class="lg-item"><i class="lg-line del"></i>删除</span>
+        <span class="lg-item"><i class="lg-line inf"></i>推断 / 低置信</span>
+        <span class="lg-item"><i class="lg-cycle">↻</i>调用环</span>
+      </div>
+    </div>
+
+    <div class="highlight-bar" id="highlight-bar" role="status" aria-live="polite"></div>
+    <aside class="drawer" id="drawer" aria-hidden="true" aria-label="详情面板"></aside>
+  </main>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+/* ============================================================
+   数据辅助
+   ============================================================ */
+const B = (n, code, k='plain') => ({n, code, k});
+const A = (n, code, k='add') => ({n, code, k});
+const C = (oldN, newN, code) => ({t:'ctx', oldN, newN, code});
+const AD = (newN, code) => ({t:'add', newN, code});
+const DE = (oldN, code) => ({t:'del', oldN, code});
+const HU = (code) => ({t:'hunk', code});
+
+/* 行号辅助：把连续代码包装成 before / after 行 */
+function lines(start, arr, special){
+  special = special || {};
+  return arr.map((code, i) => ({n: start + i, code, k: special[start + i] || 'plain'}));
+}
+
+/* ============================================================
+   示例：变更对象（方法 + 非方法）
+   ============================================================ */
+const CHANGES = {
+  apply: {
+    id:'apply', kind:'method', nodeId:'apply', status:'modified', ownerKind:'CouponStack 类方法',
+    owner:'CouponStack', name:'apply', display:'CouponStack.apply', file:'src/main/java/com/acme/checkout/pricing/CouponStack.java',
+    range:'42–63', simpleFile:'CouponStack.java', lineLabel:'CouponStack.java:42',
+    signature:'public CouponStackResult apply(Order order, List<Coupon> coupons, PricingContext ctx)',
+    tags:['cycle'],
+    before: lines(42, [
+      '  public CouponStackResult apply(Order order, List<Coupon> coupons, PricingContext ctx) {',
+      '    List<Coupon> eligible = coupons.stream().filter(Coupon::isEnabled).toList();',
+      '    if (eligible.isEmpty()) {',
+      '      return new CouponStackResult(order.subtotal(), List.of(), false, 0);',
+      '    }',
+      '',
+      '    BigDecimal total = order.subtotal();',
+      '    List<AppliedCoupon> applied = new ArrayList<>();',
+      '',
+      '    for (Coupon coupon : eligible) {',
+      '      BigDecimal discount = computeDiscount(coupon, total, ctx);',
+      '      total = total.subtract(discount).max(BigDecimal.ZERO);',
+      '      applied.add(new AppliedCoupon(coupon.code(), discount));',
+      '    }',
+      '',
+      '    return new CouponStackResult(total, applied, false, applied.size());',
+      '  }'
+    ], {51:'del',52:'del',53:'del',54:'del',55:'del'}),
+    after: lines(42, [
+      '  public CouponStackResult apply(Order order, List<Coupon> coupons, PricingContext ctx) {',
+      '    List<Coupon> eligible = coupons.stream().filter(Coupon::isEnabled).toList();',
+      '    if (eligible.isEmpty()) {',
+      '      return new CouponStackResult(order.subtotal(), List.of(), false, 0);',
+      '    }',
+      '',
+      '    CouponTier tiers = mergeTier(eligible, ctx);',
+      '    if (tiers.exclusive()) {',
+      '      return applySingle(tiers.primary(), order, ctx);',
+      '    }',
+      '',
+      '    BigDecimal total = order.subtotal();',
+      '    List<AppliedCoupon> applied = new ArrayList<>();',
+      '',
+      '    for (Coupon tier : tiers.ordered()) {',
+      '      BigDecimal discount = computeDiscount(tier, total, ctx);',
+      '      total = total.subtract(discount).max(BigDecimal.ZERO);',
+      '      applied.add(new AppliedCoupon(tier.code(), discount));',
+      '    }',
+      '',
+      '    return new CouponStackResult(total, applied, false, applied.size());',
+      '  }'
+    ], {48:'add',49:'add',50:'add',51:'add',56:'add',57:'add',58:'add',59:'add',60:'add'}),
+    unified: [
+      HU('@@ -42,17 +42,22 @@ public class CouponStack {'),
+      C(42,42,'  public CouponStackResult apply(Order order, List<Coupon> coupons, PricingContext ctx) {'),
+      C(43,43,'    List<Coupon> eligible = coupons.stream().filter(Coupon::isEnabled).toList();'),
+      C(44,44,'    if (eligible.isEmpty()) {'),
+      C(45,45,'      return new CouponStackResult(order.subtotal(), List.of(), false, 0);'),
+      C(46,46,'    }'),
+      AD(47,''),
+      AD(48,'    CouponTier tiers = mergeTier(eligible, ctx);'),
+      AD(49,'    if (tiers.exclusive()) {'),
+      AD(50,'      return applySingle(tiers.primary(), order, ctx);'),
+      AD(51,'    }'),
+      C(47,52,''),
+      C(48,53,'    BigDecimal total = order.subtotal();'),
+      C(49,54,'    List<AppliedCoupon> applied = new ArrayList<>();'),
+      C(50,55,''),
+      DE(51,'    for (Coupon coupon : eligible) {'),
+      DE(52,'      BigDecimal discount = computeDiscount(coupon, total, ctx);'),
+      DE(53,'      total = total.subtract(discount).max(BigDecimal.ZERO);'),
+      DE(54,'      applied.add(new AppliedCoupon(coupon.code(), discount));'),
+      DE(55,'    }'),
+      AD(56,'    for (Coupon tier : tiers.ordered()) {'),
+      AD(57,'      BigDecimal discount = computeDiscount(tier, total, ctx);'),
+      AD(58,'      total = total.subtract(discount).max(BigDecimal.ZERO);'),
+      AD(59,'      applied.add(new AppliedCoupon(tier.code(), discount));'),
+      AD(60,'    }'),
+      C(56,61,''),
+      C(57,62,'    return new CouponStackResult(total, applied, false, applied.size());'),
+      C(58,63,'  }')
+    ]
+  },
+  mergeTier: {
+    id:'mergeTier', kind:'method', nodeId:'mergeTier', status:'added', ownerKind:'CouponStack 类方法',
+    owner:'CouponStack', name:'mergeTier', display:'CouponStack.mergeTier', file:'src/main/java/com/acme/checkout/pricing/CouponStack.java',
+    range:'101–119', simpleFile:'CouponStack.java', lineLabel:'CouponStack.java:101',
+    signature:'private CouponTier mergeTier(List<Coupon> coupons, PricingContext ctx)',
+    tags:['cycle'],
+    before: [],
+    after: lines(101, [
+      '  private CouponTier mergeTier(List<Coupon> coupons, PricingContext ctx) {',
+      '    List<Coupon> ordered = coupons.stream()',
+      '        .sorted(Comparator.comparingInt(Coupon::priority).reversed())',
+      '        .toList();',
+      '    Coupon exclusive = ordered.stream().filter(Coupon::isExclusive).findFirst().orElse(null);',
+      '    boolean exclusiveMode = exclusive != null;',
+      '',
+      '    if (exclusiveMode) {',
+      '      return new CouponTier(List.of(exclusive), exclusive, true);',
+      '    }',
+      '',
+      '    revalidate(ordered, ctx);',
+      '',
+      '    return new CouponTier(',
+      '        ordered,',
+      '        ordered.get(0),',
+      '        false',
+      '    );',
+      '  }'
+    ], {101:'add',102:'add',103:'add',104:'add',105:'add',106:'add',107:'add',108:'add',109:'add',110:'add',111:'add',112:'add',113:'add',114:'add',115:'add',116:'add',117:'add',118:'add',119:'add'}),
+    unified: [
+      HU('@@ -0,0 +101,19 @@ public class CouponStack {'),
+      AD(101,'  private CouponTier mergeTier(List<Coupon> coupons, PricingContext ctx) {'),
+      AD(102,'    List<Coupon> ordered = coupons.stream()'),
+      AD(103,'        .sorted(Comparator.comparingInt(Coupon::priority).reversed())'),
+      AD(104,'        .toList();'),
+      AD(105,'    Coupon exclusive = ordered.stream().filter(Coupon::isExclusive).findFirst().orElse(null);'),
+      AD(106,'    boolean exclusiveMode = exclusive != null;'),
+      AD(107,''),
+      AD(108,'    if (exclusiveMode) {'),
+      AD(109,'      return new CouponTier(List.of(exclusive), exclusive, true);'),
+      AD(110,'    }'),
+      AD(111,''),
+      AD(112,'    revalidate(ordered, ctx);'),
+      AD(113,''),
+      AD(114,'    return new CouponTier('),
+      AD(115,'        ordered,'),
+      AD(116,'        ordered.get(0),'),
+      AD(117,'        false'),
+      AD(118,'    );'),
+      AD(119,'  }')
+    ]
+  },
+  calculate: {
+    id:'calculate', kind:'method', nodeId:'calc', status:'modified', ownerKind:'OrderTotalCalculator 类方法',
+    owner:'OrderTotalCalculator', name:'calculate', display:'OrderTotalCalculator.calculate', file:'src/main/java/com/acme/checkout/pricing/OrderTotalCalculator.java',
+    range:'18–34', simpleFile:'OrderTotalCalculator.java', lineLabel:'OrderTotalCalculator.java:18',
+    signature:'public Money calculate(Order order, PricingContext ctx)',
+    tags:[],
+    before: lines(18, [
+      '  public Money calculate(Order order, PricingContext ctx) {',
+      '    BigDecimal shipping = shippingFor(order, ctx);',
+      '    List<OrderItem> items = order.items();',
+      '    BigDecimal subtotal = items.stream()',
+      '        .map(item -> item.price().multiply(BigDecimal.valueOf(item.qty())))',
+      '        .reduce(BigDecimal.ZERO, BigDecimal::add);',
+      '    BigDecimal taxable = subtotal.add(shipping);',
+      '    return new Money(',
+      '        subtotal,',
+      '        shipping,',
+      '        taxFor(taxable, ctx),',
+      '        taxable.add(taxFor(taxable, ctx))',
+      '    );',
+      '  }'
+    ], {24:'del',25:'del',26:'del',27:'del',28:'del',29:'del',30:'del'}),
+    after: lines(18, [
+      '  public Money calculate(Order order, PricingContext ctx) {',
+      '    BigDecimal shipping = shippingFor(order, ctx);',
+      '    List<OrderItem> items = order.items();',
+      '    BigDecimal subtotal = items.stream()',
+      '        .map(item -> item.price().multiply(BigDecimal.valueOf(item.qty())))',
+      '        .reduce(BigDecimal.ZERO, BigDecimal::add);',
+      '    CouponStackResult pricing = couponStack.apply(order, order.coupons(), ctx);',
+      '    BigDecimal discounted = pricing.total();',
+      '    BigDecimal taxable = discounted.add(shipping);',
+      '    BigDecimal tax = taxFor(taxable, ctx);',
+      '    return new Money(',
+      '        subtotal,',
+      '        shipping,',
+      '        tax,',
+      '        taxable.add(tax)',
+      '    );',
+      '  }'
+    ], {24:'add',25:'add',26:'add',27:'add',28:'add',29:'add',30:'add',31:'add',32:'add',33:'add'}),
+    unified: [
+      HU('@@ -20,12 +20,15 @@ public class OrderTotalCalculator {'),
+      C(20,20,'    List<OrderItem> items = order.items();'),
+      C(21,21,'    BigDecimal subtotal = items.stream()'),
+      C(22,22,'        .map(item -> item.price().multiply(BigDecimal.valueOf(item.qty())))'),
+      C(23,23,'        .reduce(BigDecimal.ZERO, BigDecimal::add);'),
+      DE(24,'    BigDecimal taxable = subtotal.add(shipping);'),
+      DE(25,'    return new Money('),
+      DE(26,'        subtotal,'),
+      DE(27,'        shipping,'),
+      DE(28,'        taxFor(taxable, ctx),'),
+      DE(29,'        taxable.add(taxFor(taxable, ctx))'),
+      DE(30,'    );'),
+      AD(24,'    CouponStackResult pricing = couponStack.apply(order, order.coupons(), ctx);'),
+      AD(25,'    BigDecimal discounted = pricing.total();'),
+      AD(26,'    BigDecimal taxable = discounted.add(shipping);'),
+      AD(27,'    BigDecimal tax = taxFor(taxable, ctx);'),
+      AD(28,'    return new Money('),
+      AD(29,'        subtotal,'),
+      AD(30,'        shipping,'),
+      AD(31,'        tax,'),
+      AD(32,'        taxable.add(tax)'),
+      AD(33,'    );'),
+      C(31,34,'  }')
+    ]
+  },
+  legacyAdapter: {
+    id:'legacyAdapter', kind:'method', nodeId:'legacyAdapter', status:'modified', ownerKind:'LegacyPricingAdapter 类方法',
+    owner:'LegacyPricingAdapter', name:'quote', display:'LegacyPricingAdapter.quote', file:'src/main/java/com/acme/checkout/legacy/LegacyPricingAdapter.java',
+    range:'27–36', simpleFile:'LegacyPricingAdapter.java', lineLabel:'LegacyPricingAdapter.java:27',
+    signature:'public Quote quote(Order order, PricingContext ctx)',
+    tags:[],
+    before: lines(27, [
+      '  public Quote quote(Order order, PricingContext ctx) {',
+      '    BigDecimal discount = legacyDiscount.compute(order, ctx);',
+      '    BigDecimal total = order.subtotal().subtract(discount).max(BigDecimal.ZERO);',
+      '    logger.info("legacy quote", Map.of("orderId", order.id(), "total", total));',
+      '    return new Quote(',
+      '        total,',
+      '        discount,',
+      '        "legacy"',
+      '    );',
+      '  }'
+    ], {28:'del',29:'del',30:'del',32:'del',33:'del',34:'del'}),
+    after: lines(27, [
+      '  public Quote quote(Order order, PricingContext ctx) {',
+      '    CouponStrategy strategy = registry.resolve(ctx.region(), order.coupons());',
+      '    CouponStackResult result = strategy.apply(order, order.coupons(), ctx);',
+      '    logger.info("legacy quote", Map.of("orderId", order.id(), "total", result.total()));',
+      '    return new Quote(',
+      '        result.total(),',
+      '        order.subtotal().subtract(result.total()),',
+      '        "strategy"',
+      '    );',
+      '  }'
+    ], {28:'add',29:'add',30:'add',32:'add',33:'add',34:'add'}),
+    unified: [
+      HU('@@ -27,10 +27,10 @@ public class LegacyPricingAdapter {'),
+      C(27,27,'  public Quote quote(Order order, PricingContext ctx) {'),
+      DE(28,'    BigDecimal discount = legacyDiscount.compute(order, ctx);'),
+      DE(29,'    BigDecimal total = order.subtotal().subtract(discount).max(BigDecimal.ZERO);'),
+      DE(30,'    logger.info("legacy quote", Map.of("orderId", order.id(), "total", total));'),
+      AD(28,'    CouponStrategy strategy = registry.resolve(ctx.region(), order.coupons());'),
+      AD(29,'    CouponStackResult result = strategy.apply(order, order.coupons(), ctx);'),
+      AD(30,'    logger.info("legacy quote", Map.of("orderId", order.id(), "total", result.total()));'),
+      C(31,31,'    return new Quote('),
+      DE(32,'        total,'),
+      DE(33,'        discount,'),
+      DE(34,'        "legacy"'),
+      AD(32,'        result.total(),'),
+      AD(33,'        order.subtotal().subtract(result.total()),'),
+      AD(34,'        "strategy"'),
+      C(35,35,'    );'),
+      C(36,36,'  }')
+    ]
+  },
+  legacyDiscount: {
+    id:'legacyDiscount', kind:'method', nodeId:'legacyDiscount', status:'deleted', ownerKind:'LegacyDiscount 类方法',
+    owner:'LegacyDiscount', name:'compute', display:'LegacyDiscount.compute', file:'src/main/java/com/acme/checkout/legacy/LegacyDiscount.java',
+    range:'12–22', simpleFile:'LegacyDiscount.java', lineLabel:'LegacyDiscount.java:12',
+    signature:'public BigDecimal compute(Order order, PricingContext ctx)',
+    tags:[],
+    before: lines(12, [
+      '  public BigDecimal compute(Order order, PricingContext ctx) {',
+      '    BigDecimal base = order.subtotal().multiply(ctx.legacyRate());',
+      '    BigDecimal rounded = base.setScale(2, RoundingMode.HALF_UP);',
+      '    BigDecimal capped = rounded.min(ctx.maxDiscount());',
+      '',
+      '    if ("vip".equals(order.customer().tier())) {',
+      '      return capped.multiply(new BigDecimal("1.1")).min(ctx.maxDiscount());',
+      '    }',
+      '',
+      '    return capped;',
+      '  }'
+    ], {12:'del',13:'del',14:'del',15:'del',16:'del',17:'del',18:'del',19:'del',20:'del',21:'del',22:'del'}),
+    after: [],
+    unified: [
+      HU('@@ -12,11 +0,0 @@ public class LegacyDiscount {'),
+      DE(12,'  public BigDecimal compute(Order order, PricingContext ctx) {'),
+      DE(13,'    BigDecimal base = order.subtotal().multiply(ctx.legacyRate());'),
+      DE(14,'    BigDecimal rounded = base.setScale(2, RoundingMode.HALF_UP);'),
+      DE(15,'    BigDecimal capped = rounded.min(ctx.maxDiscount());'),
+      DE(16,''),
+      DE(17,'    if ("vip".equals(order.customer().tier())) {'),
+      DE(18,'      return capped.multiply(new BigDecimal("1.1")).min(ctx.maxDiscount());'),
+      DE(19,'    }'),
+      DE(20,''),
+      DE(21,'    return capped;'),
+      DE(22,'  }')
+    ]
+  },
+  formatReceipt: {
+    id:'formatReceipt', kind:'method', nodeId:'receipt', status:'modified', ownerKind:'ReceiptFormatter 静态方法',
+    owner:'ReceiptFormatter', name:'formatReceiptCoupons', display:'ReceiptFormatter.formatReceiptCoupons', file:'src/main/java/com/acme/checkout/receipt/ReceiptFormatter.java',
+    range:'8–16', simpleFile:'ReceiptFormatter.java', lineLabel:'ReceiptFormatter.java:8',
+    signature:'public static List<String> formatReceiptCoupons(List<AppliedCoupon> applied)',
+    tags:[],
+    before: lines(8, [
+      '  public static List<String> formatReceiptCoupons(List<AppliedCoupon> applied) {',
+      '    return applied.stream().map(coupon -> {',
+      '      String label = coupon.code().toUpperCase();',
+      '      String amount = "-" + coupon.discount().setScale(2, RoundingMode.HALF_UP);',
+      '      return label + " " + amount;',
+      '    }).toList();',
+      '  }'
+    ], {9:'del',12:'del'}),
+    after: lines(8, [
+      '  public static List<String> formatReceiptCoupons(List<AppliedCoupon> applied) {',
+      '    List<String> lines = applied.stream().map(coupon -> {',
+      '      String label = coupon.code().toUpperCase();',
+      '      String amount = "-" + coupon.discount().setScale(2, RoundingMode.HALF_UP);',
+      '      return (applied.indexOf(coupon) + 1) + ". " + label + " " + amount;',
+      '    }).toList();',
+      '',
+      '    return Stream.concat(Stream.of("Coupons stacked at checkout"), lines.stream()).toList();',
+      '  }'
+    ], {9:'add',12:'add',14:'add',15:'add'}),
+    unified: [
+      HU('@@ -8,7 +8,9 @@ public class ReceiptFormatter {'),
+      C(8,8,'  public static List<String> formatReceiptCoupons(List<AppliedCoupon> applied) {'),
+      DE(9,'    return applied.stream().map(coupon -> {'),
+      AD(9,'    List<String> lines = applied.stream().map(coupon -> {'),
+      C(10,10,'      String label = coupon.code().toUpperCase();'),
+      C(11,11,'      String amount = "-" + coupon.discount().setScale(2, RoundingMode.HALF_UP);'),
+      DE(12,'      return label + " " + amount;'),
+      AD(12,'      return (applied.indexOf(coupon) + 1) + ". " + label + " " + amount;'),
+      C(13,13,'    }).toList();'),
+      AD(14,''),
+      AD(15,'    return Stream.concat(Stream.of("Coupons stacked at checkout"), lines.stream()).toList();'),
+      C(14,16,'  }')
+    ]
+  },
+  featureFlag: {
+    id:'featureFlag', kind:'nonmethod', nodeId:null, status:'added', display:'FeatureFlags.COUPON_STACK_V2',
+    ownerKind:'非方法变更 · 静态常量', owner:'FeatureFlags.java', name:'COUPON_STACK_V2', file:'src/main/java/com/acme/checkout/config/FeatureFlags.java',
+    range:'9–11', simpleFile:'FeatureFlags.java', lineLabel:'FeatureFlags.java:9', isolated:true,
+    before: [],
+    after: lines(9, [
+      '  public static final boolean COUPON_STACK_V2 =',
+      '      !"false".equals(System.getenv("COUPON_STACK_V2"))',
+      '          && !"test".equals(System.getenv("APP_ENV"));'
+    ], {9:'add',10:'add',11:'add'}),
+    unified: [
+      HU('@@ -0,0 +9,3 @@'),
+      AD(9,'  public static final boolean COUPON_STACK_V2 ='),
+      AD(10,'      !"false".equals(System.getenv("COUPON_STACK_V2"))'),
+      AD(11,'          && !"test".equals(System.getenv("APP_ENV"));')
+    ]
+  },
+  normalizeCouponCode: {
+    id:'normalizeCouponCode', kind:'method', nodeId:null, status:'modified', ownerKind:'CouponCodeNormalizer 静态方法',
+    owner:'CouponCodeNormalizer', name:'normalizeCouponCode', display:'CouponCodeNormalizer.normalizeCouponCode', file:'src/main/java/com/acme/checkout/pricing/CouponCodeNormalizer.java',
+    range:'5–8', simpleFile:'CouponCodeNormalizer.java', lineLabel:'CouponCodeNormalizer.java:5', isolated:true,
+    signature:'public static String normalizeCouponCode(String raw)',
+    before: lines(5, [
+      '  public static String normalizeCouponCode(String raw) {',
+      '    return raw.trim().toUpperCase();',
+      '  }'
+    ], {6:'del'}),
+    after: lines(5, [
+      '  public static String normalizeCouponCode(String raw) {',
+      '    String trimmed = raw.trim().toUpperCase();',
+      '    return trimmed.replaceAll("[^A-Z0-9_-]", "");',
+      '  }'
+    ], {6:'add',7:'add'}),
+    unified: [
+      HU('@@ -5,3 +5,4 @@ public final class CouponCodeNormalizer {'),
+      C(5,5,'  public static String normalizeCouponCode(String raw) {'),
+      DE(6,'    return raw.trim().toUpperCase();'),
+      AD(6,'    String trimmed = raw.trim().toUpperCase();'),
+      AD(7,'    return trimmed.replaceAll("[^A-Z0-9_-]", "");'),
+      C(7,8,'  }')
+    ]
+  },
+  stackResult: {
+    id:'stackResult', kind:'nonmethod', nodeId:null, status:'modified', display:'CouponStackResult',
+    ownerKind:'非方法变更 · 类型定义（record）', owner:'CouponStackResult.java', name:'CouponStackResult', file:'src/main/java/com/acme/checkout/pricing/CouponStackResult.java',
+    range:'14–19', simpleFile:'CouponStackResult.java', lineLabel:'CouponStackResult.java:14', isolated:true,
+    before: lines(14, [
+      'public record CouponStackResult(',
+      '    BigDecimal total,',
+      '    List<AppliedCoupon> applied',
+      ') {}'
+    ]),
+    after: lines(14, [
+      'public record CouponStackResult(',
+      '    BigDecimal total,',
+      '    boolean exclusive,',
+      '    int stackSize,',
+      '    List<AppliedCoupon> applied',
+      ') {}'
+    ], {16:'add',17:'add'}),
+    unified: [
+      HU('@@ -14,4 +14,6 @@ public record CouponStackResult('),
+      C(14,14,'public record CouponStackResult('),
+      C(15,15,'    BigDecimal total,'),
+      AD(16,'    boolean exclusive,'),
+      AD(17,'    int stackSize,'),
+      C(16,18,'    List<AppliedCoupon> applied'),
+      C(17,19,') {}')
+    ]
+  },
+  generated: {
+    id:'generated', kind:'nonmethod', nodeId:null, status:'modified', display:'GeneratedPricingMatrix',
+    ownerKind:'非方法变更 · 生成文件常量表', owner:'GeneratedPricingMatrix.java', name:'GeneratedPricingMatrix', file:'src/main/java/com/acme/checkout/generated/GeneratedPricingMatrix.java',
+    range:'1–6', simpleFile:'GeneratedPricingMatrix.java', lineLabel:'GeneratedPricingMatrix.java:1', isolated:true,
+    before: lines(1, [
+      '// AUTO-GENERATED — do not edit',
+      'public final class GeneratedPricingMatrix {',
+      '    public static final Rate US = new Rate(1200, 0.08);',
+      '    public static final Rate EU = new Rate(1100, 0.19);',
+      '}'
+    ], {3:'del'}),
+    after: lines(1, [
+      '// AUTO-GENERATED — do not edit',
+      'public final class GeneratedPricingMatrix {',
+      '    public static final Rate US = new Rate(1400, 0.08);',
+      '    public static final Rate EU = new Rate(1100, 0.19);',
+      '    public static final Rate UK = new Rate(1150, 0.20);',
+      '}'
+    ], {3:'add',5:'add'}),
+    unified: [
+      HU('@@ -1,5 +1,6 @@'),
+      C(1,1,'// AUTO-GENERATED — do not edit'),
+      C(2,2,'public final class GeneratedPricingMatrix {'),
+      DE(3,'    public static final Rate US = new Rate(1200, 0.08);'),
+      AD(3,'    public static final Rate US = new Rate(1400, 0.08);'),
+      C(4,4,'    public static final Rate EU = new Rate(1100, 0.19);'),
+      AD(5,'    public static final Rate UK = new Rate(1150, 0.20);'),
+      C(5,6,'}')
+    ]
+  }
+};
+
+/* 变更统计由 unified 计算，保证与 diff 内容一致 */
+for (const c of Object.values(CHANGES)) {
+  c.stat = {
+    add: c.unified.filter(l => l.t === 'add').length,
+    del: c.unified.filter(l => l.t === 'del').length
+  };
+}
+
+const GRAPH_CHANGE_ORDER = ['apply','mergeTier','calculate','legacyAdapter','legacyDiscount','formatReceipt'];
+const ISOLATED_ORDER = ['featureFlag','normalizeCouponCode','stackResult'];
+const CHANGES_FILE_ORDER = ['CouponStack.java','OrderTotalCalculator.java','LegacyPricingAdapter.java','LegacyDiscount.java','ReceiptFormatter.java'];
+
+/* ============================================================
+   并集图示例数据（固定坐标，1200 × 720 世界）
+   ============================================================ */
+const W = 1200, H = 720;
+const MAIN_ENTRIES = ['entry-submit','entry-preview','entry-worker','entry-replay'];
+
+const NODE = {
+  'entry-submit': {kind:'entry', root:true, owner:'CheckoutController', name:'submit', display:'CheckoutController.submit', file:'src/main/java/com/acme/checkout/api/CheckoutController.java', lineLabel:'CheckoutController.java:38', x:18, y:112, w:218, h:68, entryLine:38},
+  'entry-preview': {kind:'entry', root:true, owner:'CheckoutController', name:'preview', display:'CheckoutController.preview', file:'src/main/java/com/acme/checkout/api/CheckoutController.java', lineLabel:'CheckoutController.java:61', x:18, y:188, w:218, h:68, entryLine:61},
+  'entry-worker': {kind:'entry', root:true, owner:'CartPricingWorker', name:'onMessage', display:'CartPricingWorker.onMessage', file:'src/main/java/com/acme/checkout/queue/CartPricingWorker.java', lineLabel:'CartPricingWorker.java:24', x:18, y:264, w:218, h:68, entryLine:24},
+  'entry-replay': {kind:'entry', root:true, owner:'OrderReplayJob', name:'run', display:'OrderReplayJob.run', file:'src/main/java/com/acme/checkout/jobs/OrderReplayJob.java', lineLabel:'OrderReplayJob.java:19', x:18, y:340, w:218, h:68, entryLine:19},
+  'legacy-entry': {kind:'entry', root:true, owner:'LegacyRefundJob', name:'run', display:'LegacyRefundJob.run', file:'src/main/java/com/acme/checkout/legacy/LegacyRefundJob.java', lineLabel:'LegacyRefundJob.java:31', x:24, y:28, w:216, h:68, entryLine:31},
+  'quote': {kind:'context', owner:'PricingService', name:'quote', display:'PricingService.quote', file:'src/main/java/com/acme/checkout/service/PricingService.java', lineLabel:'PricingService.java:52', x:300, y:176, w:232, h:68, tag:'汇合点', signature:'Quote quote(Order order, PricingContext ctx)'},
+  'calc': {kind:'change', changeId:'calculate', x:596, y:176, w:248, h:68},
+  'apply': {kind:'change', changeId:'apply', x:912, y:176, w:244, h:68},
+  'mergeTier': {kind:'change', changeId:'mergeTier', x:912, y:352, w:244, h:68},
+  'revalidate': {kind:'context', owner:'CouponStack', name:'revalidate', display:'CouponStack.revalidate', file:'src/main/java/com/acme/checkout/pricing/CouponStack.java', lineLabel:'CouponStack.java:128', x:596, y:352, w:248, h:68, tag:'调用环', signature:'void revalidate(List<Coupon> coupons, PricingContext ctx)'},
+  'legacyAdapter': {kind:'change', changeId:'legacyAdapter', x:300, y:28, w:244, h:68},
+  'legacyDiscount': {kind:'change', changeId:'legacyDiscount', x:620, y:28, w:216, h:68},
+  'receipt': {kind:'change', changeId:'formatReceipt', x:596, y:528, w:248, h:68},
+  'testReceipt': {kind:'test', root:true, owner:'ReceiptFormatterTest.java', name:'formatsStackedCoupons', display:'ReceiptFormatterTest › formatsStackedCoupons', relName:'ReceiptFormatterTest › formatsStackedCoupons', file:'src/test/java/com/acme/checkout/receipt/ReceiptFormatterTest.java', lineLabel:'ReceiptFormatterTest.java:14', x:24, y:528, w:232, h:68, hiddenCallerFor:'receipt'},
+  'testApply': {kind:'test', root:true, owner:'CouponStackTest.java', name:'stacksThreeCoupons', display:'CouponStackTest › stacksThreeCoupons', relName:'CouponStackTest › stacksThreeCoupons', file:'src/test/java/com/acme/checkout/pricing/CouponStackTest.java', lineLabel:'CouponStackTest.java:18', x:24, y:628, w:232, h:68, hiddenCallerFor:'apply'},
+  'fold': {kind:'fold', x:24, y:176, w:216, h:68}
+};
+
+/* 上下文节点的只读源码（共享汇合点、环内未变更方法等）。
+   起始行号与 NODE.lineLabel 对齐；只用于在抽屉里理清调用逻辑，不参与 diff 统计。 */
+const CTX_CODE = {
+  'quote': { start: 52, lines: [
+    '  public Quote quote(Order order, PricingContext ctx) {',
+    '    Order normalized = normalizeOrder(order);',
+    '    BigDecimal subtotal = normalized.items().stream()',
+    '        .map(item -> item.price().multiply(BigDecimal.valueOf(item.qty())))',
+    '        .reduce(BigDecimal.ZERO, BigDecimal::add);',
+    '    OrderTotalCalculator calculator = new OrderTotalCalculator(taxTable);',
+    '    Money total = calculator.calculate(normalized, ctx);',
+    '    return new Quote(subtotal, total.total(), normalized.currency());',
+    '  }'
+  ]},
+  'revalidate': { start: 128, lines: [
+    '  private void revalidate(List<Coupon> coupons, PricingContext ctx) {',
+    '    List<Coupon> active = coupons.stream().filter(c -> c.enabled() && c.stackable()).toList();',
+    '    for (Coupon coupon : active) {',
+    '      if (!isTierConsistent(coupon, ctx)) {',
+    '        throw new PricingException("tier conflict: " + coupon.code());',
+    '      }',
+    '    }',
+    '    // 校验后重算整单：回到 apply，形成调用环',
+    '    this.apply(ctx.order(), active, ctx);',
+    '  }'
+  ]}
+};
+
+/* 补全变更节点的派生字段 */
+for (const n of Object.values(NODE)) {
+  if (n.kind === 'change') {
+    const c = CHANGES[n.changeId];
+    n.owner = c.owner; n.name = c.name; n.display = c.display; n.file = c.file; n.lineLabel = c.lineLabel; n.ownerKind = c.ownerKind;
+  }
+}
+
+const rx = id => NODE[id].x + NODE[id].w;
+const tx = id => NODE[id].x;
+const ty = id => NODE[id].y;
+const by = id => NODE[id].y + NODE[id].h;
+const cy = id => NODE[id].y + NODE[id].h / 2;
+
+/* 左 → 右 水平正向边：右侧中点 → 左侧中点（可带 y 偏移），末端留 3px 给箭头 */
+function hp(s, sOff, t, tOff) {
+  const x1 = rx(s), y1 = cy(s) + sOff, x2 = tx(t) - 3, y2 = cy(t) + tOff;
+  const dx = Math.max(22, (x2 - x1) * 0.55);
+  return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+}
+
+const EDGES = [
+  /* 4 个默认折叠入口 → 共享汇合点 */
+  {id:'e-entry-submit', from:'entry-submit', to:'quote', status:'existing', conf:'EXTRACTED', d:() => hp('entry-submit', 0, 'quote', -20)},
+  {id:'e-entry-preview', from:'entry-preview', to:'quote', status:'existing', conf:'EXTRACTED', d:() => hp('entry-preview', 0, 'quote', -8)},
+  {id:'e-entry-worker', from:'entry-worker', to:'quote', status:'existing', conf:'EXTRACTED', d:() => hp('entry-worker', 0, 'quote', 8)},
+  {id:'e-entry-replay', from:'entry-replay', to:'quote', status:'existing', conf:'EXTRACTED', d:() => hp('entry-replay', 0, 'quote', 20)},
+
+  /* 旧退款链路 */
+  {id:'e-legacy-job', from:'legacy-entry', to:'legacyAdapter', status:'existing', conf:'EXTRACTED', d:() => hp('legacy-entry', 0, 'legacyAdapter', 0)},
+  {id:'e-adapter-old', from:'legacyAdapter', to:'legacyDiscount', status:'removed', conf:'EXTRACTED', d:() => hp('legacyAdapter', 0, 'legacyDiscount', 0),
+    label:{text:'− 已删除', x:582, y:62, cls:'del'}},
+  {id:'e-adapter-new', from:'legacyAdapter', to:'apply', status:'added', conf:'INFERRED',
+    d:`M 450 96 C 590 150, 880 112, 1022 173`,
+    label:{text:'+ 新增 · 推断', x:664, y:128, cls:'add'}},
+
+  /* 主链路 */
+  {id:'e-quote-calc', from:'quote', to:'calc', status:'existing', conf:'EXTRACTED', d:() => hp('quote', 0, 'calc', 0)},
+  {id:'e-calc-apply', from:'calc', to:'apply', status:'existing', conf:'EXTRACTED', d:() => hp('calc', 0, 'apply', 0)},
+
+  /* 调用环：apply → mergeTier → revalidate → apply */
+  {id:'e-apply-merge', from:'apply', to:'mergeTier', status:'added', conf:'EXTRACTED', cycle:true,
+    d:`M 1108 244 C 1108 286, 1108 312, 1108 349`,
+    label:{text:'+ 新增 · ↻', x:1108, y:298, cls:'add cyc'}},
+  {id:'e-merge-rev', from:'mergeTier', to:'revalidate', status:'added', conf:'EXTRACTED', cycle:true,
+    d:`M 912 386 C 842 477, 915 477, 847 386`,
+    label:{text:'+ 新增 · ↻', x:879, y:453, cls:'add cyc'}},
+  {id:'e-rev-apply', from:'revalidate', to:'apply', status:'existing', conf:'EXTRACTED', cycle:true,
+    d:`M 844 366 C 916 366, 934 314, 942 247`,
+    label:{text:'↻', x:917, y:331, cls:'cyc'}},
+
+  /* 被排除的测试调用方 */
+  {id:'e-test-receipt', from:'testReceipt', to:'receipt', status:'existing', conf:'EXTRACTED', tempEdge:true, d:() => hp('testReceipt', 0, 'receipt', 0),
+    label:{text:'临时展开', x:414, y:562, cls:'temp'}},
+  {id:'e-test-apply', from:'testApply', to:'apply', status:'existing', conf:'EXTRACTED', tempEdge:true,
+    d:`M 256 662 C 600 662, 1169 662, 1170 630 C 1171 520, 1170 300, 1159 226`,
+    label:{text:'临时展开', x:690, y:662, cls:'temp'}}
+];
+const EDGE_MAP = Object.fromEntries(EDGES.map(e => [e.id, e]));
+const CYCLE_NODES = ['apply','mergeTier','revalidate'];
+const CYCLE_EDGES = ['e-apply-merge','e-merge-rev','e-rev-apply'];
+
+/* ============================================================
+   状态
+   ============================================================ */
+const DEFAULT_CONFIG = () => ({
+  asUpstream: {enabled:true, patterns:['src/test/**', '**/*Test.java']},
+  asChanged: {enabled:true, patterns:['**/generated/**']}
+});
+const INITIAL_MAIN_STATE = () => ({'entry-submit':'folded','entry-preview':'folded','entry-worker':'folded','entry-replay':'folded'});
+
+const state = {
+  tab: 'changes',
+  mainEntryState: INITIAL_MAIN_STATE(),
+  tempReveals: {testReceipt:false, testApply:false},
+  generatedRevealed: false,
+  config: DEFAULT_CONFIG(),
+  cfgDraft: null,
+  cfgEdit: null,
+  drawer: null,
+  selectedNodeId: null,
+  highlightEntry: null,
+  diffTab: 'unified',
+  transform: {x:0, y:0, k:1}
+};
+
+let toastTimer = null;
+
+/* ============================================================
+   DOM 引用
+   ============================================================ */
+const sidebarEl = document.getElementById('sidebar');
+const viewportEl = document.getElementById('viewport');
+const worldEl = document.getElementById('world');
+const edgeLayerEl = document.getElementById('edge-layer');
+const labelLayerEl = document.getElementById('label-layer');
+const nodeLayerEl = document.getElementById('node-layer');
+const overlayLayerEl = document.getElementById('overlay-layer');
+const drawerEl = document.getElementById('drawer');
+const highlightBarEl = document.getElementById('highlight-bar');
+const topSummaryEl = document.getElementById('top-summary');
+const zoomLabelEl = document.getElementById('zoom-label');
+const configBtn = document.getElementById('config-btn');
+const toastEl = document.getElementById('toast');
+const viewFocusBtn = document.getElementById('view-focus');
+const viewAllBtn = document.getElementById('view-all');
+
+/* ============================================================
+   基础工具
+   ============================================================ */
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+}
+function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+function cloneConfig(c) { return JSON.parse(JSON.stringify(c)); }
+
+/* ============================================================
+   Glob 匹配（原型用到的子集）：*、**、?、{a,b}、[...]
+   只用于让规则列表的编辑实时反映到示例图；完整语义见设计方案 06
+   ============================================================ */
+function globToRegExp(glob) {
+  let out = '^', i = 0;
+  while (i < glob.length) {
+    const ch = glob[i];
+    if (ch === '*') {
+      if (glob[i + 1] === '*') {
+        if (glob[i + 2] === '/') { out += '(?:[^/]+/)*'; i += 3; }
+        else { out += '.*'; i += 2; }
+      } else { out += '[^/]*'; i += 1; }
+    } else if (ch === '?') { out += '[^/]'; i += 1; }
+    else if (ch === '[') {
+      const end = glob.indexOf(']', i + 1);
+      if (end === -1) { out += '\\['; i += 1; }
+      else {
+        let cls = glob.slice(i + 1, end);
+        if (cls[0] === '!') cls = '^' + cls.slice(1);
+        out += '[' + cls.replace(/\\/g, '\\\\') + ']';
+        i = end + 1;
+      }
+    } else if (ch === '{') {
+      const end = glob.indexOf('}', i + 1);
+      if (end === -1) { out += '\\{'; i += 1; }
+      else {
+        const alts = glob.slice(i + 1, end).split(',').map(s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+        out += '(?:' + alts.join('|') + ')';
+        i = end + 1;
+      }
+    } else if (ch === '\\' && i + 1 < glob.length) { out += '\\' + glob[i + 1]; i += 2; }
+    else { out += ch.replace(/[.+^$()|\\[\]{}]/g, '\\$&'); i += 1; }
+  }
+  return new RegExp(out + '$');
+}
+
+function validateGlob(raw) {
+  const p = String(raw || '').trim();
+  if (!p) return '模式不能为空';
+  if (p.endsWith('\\')) return '不能以反斜杠结尾';
+  let sq = 0, cu = 0;
+  for (let i = 0; i < p.length; i++) {
+    const ch = p[i];
+    if (ch === '\\') { i += 1; continue; }
+    if (ch === '[') sq += 1;
+    else if (ch === ']' && sq > 0) sq -= 1;
+    else if (ch === '{') cu += 1;
+    else if (ch === '}' && cu > 0) cu -= 1;
+  }
+  if (sq > 0) return '方括号未配对：[ 缺少 ]';
+  if (cu > 0) return '花括号未配对：{ 缺少 }';
+  try { globToRegExp(p); } catch (e) { return '模式无法解析，请检查特殊字符'; }
+  return '';
+}
+
+function pathMatches(patterns, path) {
+  return (patterns || []).some(p => {
+    try { return globToRegExp(p).test(path); } catch (e) { return false; }
+  });
+}
+
+function matchedPatterns(patterns, path) {
+  return (patterns || []).filter(p => {
+    try { return globToRegExp(p).test(path); } catch (e) { return false; }
+  });
+}
+
+function patternsCode(patterns) {
+  return (patterns && patterns.length) ? patterns.map(p => `<code>${esc(p)}</code>`).join('、') : '…';
+}
+
+/* 规则 → 示例图中的可排除对象：两个测试调用方 + 生成文件 */
+function testExcludedBy(testId) {
+  return state.config.asUpstream.enabled && pathMatches(state.config.asUpstream.patterns, NODE[testId].file);
+}
+function generatedExcluded() {
+  return state.config.asChanged.enabled && pathMatches(state.config.asChanged.patterns, CHANGES.generated.file);
+}
+function testVisible(testId) {
+  return !testExcludedBy(testId) || !!state.tempReveals[testId];
+}
+function isTempTest(testId) {
+  return testExcludedBy(testId) && !!state.tempReveals[testId];
+}
+function generatedVisible() {
+  return !generatedExcluded() || state.generatedRevealed;
+}
+function isTempGenerated() {
+  return generatedExcluded() && state.generatedRevealed;
+}
+function statusOfChange(c) {
+  return c.status === 'modified' ? {glyph:'~', label:'修改', cls:'mod'} :
+         c.status === 'added' ? {glyph:'+', label:'新增', cls:'add'} :
+         {glyph:'−', label:'删除', cls:'del'};
+}
+function statInline(st) {
+  let out = '';
+  if (st.add > 0) out += `<i class="plus">+${st.add}</i>`;
+  if (st.del > 0) out += `${out ? ' ' : ''}<i class="minus">−${st.del}</i>`;
+  return out || '<i class="plus">±0</i>';
+}
+
+/* 代码语法着色（轻量、单行级） */
+function hl(code) {
+  const raw = String(code);
+  const re = /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)|(\/\/.*$)|(\b(?:public|private|protected|static|final|class|interface|enum|record|extends|implements|return|if|else|for|new|throw|throws|void|boolean|int|long|double|float|char|byte|short|true|false|null|this|super|import|package|var|default|try|catch|finally|instanceof|switch|case|break|continue|do|while|abstract)\b)|(\b\d+(?:\.\d+)?[fFdDlL]?\b)|(\b[A-Z][A-Za-z0-9_]*\b)/g;
+  let out = '', last = 0, m;
+  while ((m = re.exec(raw))) {
+    out += esc(raw.slice(last, m.index));
+    let cls = '';
+    if (m[1]) cls = 'tok-str';
+    else if (m[2]) cls = 'tok-com';
+    else if (m[3]) cls = 'tok-kw';
+    else if (m[4]) cls = 'tok-num';
+    else if (m[5]) cls = 'tok-typ';
+    out += `<span class="${cls}">${esc(m[0])}</span>`;
+    last = re.lastIndex;
+  }
+  out += esc(raw.slice(last));
+  return out || ' ';
+}
+
+function toast(msg) {
+  toastEl.textContent = msg;
+  toastEl.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2300);
+}
+
+function copyText(text, okMsg = '已复制', failMsg = '复制失败，请手动复制') {
+  const fallback = () => {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      return true;
+    } catch (e) { return false; }
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(() => toast(okMsg)).catch(() => {
+      if (fallback()) toast(okMsg); else toast(failMsg);
+    });
+  } else {
+    if (fallback()) toast(okMsg); else toast(failMsg);
+  }
+}
+
+/* ============================================================
+   可见性计算
+   ============================================================ */
+function computeVisible() {
+  const folded = MAIN_ENTRIES.filter(id => state.mainEntryState[id] === 'folded');
+  const expanded = MAIN_ENTRIES.filter(id => state.mainEntryState[id] === 'expanded');
+  const nodeIds = new Set(['legacy-entry','quote','calc','apply','mergeTier','revalidate','legacyAdapter','legacyDiscount','receipt']);
+  expanded.forEach(id => nodeIds.add(id));
+  if (testVisible('testReceipt')) nodeIds.add('testReceipt');
+  if (testVisible('testApply')) nodeIds.add('testApply');
+  if (folded.length > 0) nodeIds.add('fold');
+
+  const edgeIds = new Set(['e-legacy-job','e-adapter-old','e-adapter-new','e-quote-calc','e-calc-apply','e-apply-merge','e-merge-rev','e-rev-apply']);
+  expanded.forEach(id => edgeIds.add('e-' + id));
+  if (folded.length > 0) edgeIds.add('e-fold-quote');
+  if (testVisible('testReceipt')) edgeIds.add('e-test-receipt');
+  if (testVisible('testApply')) edgeIds.add('e-test-apply');
+  return {nodeIds, edgeIds, folded, expanded};
+}
+
+function computeHighlight() {
+  if (!state.highlightEntry) return null;
+  const vis = computeVisible();
+  if (!vis.nodeIds.has(state.highlightEntry)) return null;
+  const nodes = new Set([state.highlightEntry]);
+  const edges = new Set();
+  const queue = [state.highlightEntry];
+  while (queue.length) {
+    const cur = queue.shift();
+    for (const e of EDGES) {
+      if (e.from === cur && vis.edgeIds.has(e.id) && !edges.has(e.id)) {
+        edges.add(e.id);
+        if (!nodes.has(e.to)) { nodes.add(e.to); queue.push(e.to); }
+      }
+    }
+  }
+  return {nodes, edges};
+}
+
+/* 全图逻辑可达（不受折叠影响），用于入口清单的“到达 N 个变更” */
+function fullReachChanges(entryId) {
+  const seen = new Set([entryId]);
+  const queue = [entryId];
+  while (queue.length) {
+    const cur = queue.shift();
+    for (const e of EDGES) {
+      if (e.from === cur && !seen.has(e.to)) { seen.add(e.to); queue.push(e.to); }
+    }
+  }
+  let count = 0;
+  for (const id of seen) if (NODE[id] && NODE[id].kind === 'change') count++;
+  return count;
+}
+
+/* ============================================================
+   变换 / 缩放 / 平移
+   ============================================================ */
+function applyTransform() {
+  const {x, y, k} = state.transform;
+  worldEl.style.transform = `translate(${x}px, ${y}px) scale(${k})`;
+  viewportEl.style.backgroundSize = `${24 * k}px ${24 * k}px`;
+  viewportEl.style.backgroundPosition = `${x}px ${y}px`;
+  zoomLabelEl.textContent = `${Math.round(k * 100)}%`;
+}
+function setTransform(t, animate = false) {
+  state.transform = {x:t.x, y:t.y, k:clamp(t.k, 0.45, 1.75)};
+  worldEl.style.transition = animate ? 'transform .34s cubic-bezier(.2,.75,.2,1)' : 'none';
+  applyTransform();
+}
+function fitView(animate = false) {
+  const cw = viewportEl.clientWidth, ch = viewportEl.clientHeight;
+  if (!cw || !ch) return;
+  const inset = {l:24, r:24, t:62, b:62};
+  const aw = cw - inset.l - inset.r, ah = ch - inset.t - inset.b;
+  const k = clamp(Math.min(aw / W, ah / H), 0.45, 1.04);
+  const x = inset.l + (aw - W * k) / 2;
+  const y = inset.t + (ah - H * k) / 2;
+  setTransform({x, y, k}, animate);
+}
+function zoomAt(clientX, clientY, factor) {
+  const rect = viewportEl.getBoundingClientRect();
+  const mx = clientX - rect.left, my = clientY - rect.top;
+  const {x, y, k} = state.transform;
+  const nk = clamp(k * factor, 0.45, 1.75);
+  const nx = mx - (mx - x) * (nk / k);
+  const ny = my - (my - y) * (nk / k);
+  setTransform({x:nx, y:ny, k:nk}, false);
+}
+function zoomBy(factor) {
+  const rect = viewportEl.getBoundingClientRect();
+  zoomAt(rect.left + rect.width / 2, rect.top + rect.height / 2, factor);
+}
+function panToNode(id) {
+  const n = NODE[id];
+  if (!n) return;
+  const cw = viewportEl.clientWidth, ch = viewportEl.clientHeight;
+  const drawerW = Math.min(486, cw - 24) + 24;
+  const usableW = Math.max(250, cw - drawerW - 8);
+  const k = clamp(Math.max(state.transform.k, 0.82), 0.78, 1.0);
+  const cx = usableW / 2 + 4;
+  const cY = ch / 2 - 4;
+  const x = cx - (n.x + n.w / 2) * k;
+  const y = cY - (n.y + n.h / 2) * k;
+  setTransform({x, y, k}, true);
+}
+
+/* ============================================================
+   侧边栏渲染
+   ============================================================ */
+function counts() {
+  const entries = 5 + (testVisible('testReceipt') ? 1 : 0) + (testVisible('testApply') ? 1 : 0);
+  const isolated = 3 + (generatedVisible() ? 1 : 0);
+  return {changes: GRAPH_CHANGE_ORDER.length, entries, isolated};
+}
+
+function getFileGroups(ids) {
+  const map = new Map();
+  for (const id of ids) {
+    const c = CHANGES[id];
+    if (!map.has(c.file)) map.set(c.file, []);
+    map.get(c.file).push(id);
+  }
+  return [...map.entries()].map(([file, list]) => {
+    const st = list.reduce((acc, id) => { acc.add += CHANGES[id].stat.add; acc.del += CHANGES[id].stat.del; return acc; }, {add:0, del:0});
+    return {file, list, st};
+  });
+}
+
+function fileHeadHtml(group) {
+  return `<div class="file-head">
+    <span class="file-badge">JAVA</span>
+    <span class="file-path" title="${esc(group.file)}">${esc(group.file)}</span>
+    <span class="file-stat">${statInline(group.st)}</span>
+  </div>`;
+}
+
+function changeRowMeta(id) {
+  const c = CHANGES[id];
+  const base = `L${c.range}`;
+  if (id === 'apply') return {text:`${base} · 3 个入口`, warn:false};
+  if (id === 'mergeTier') return {text:`${base} · 新增下游`, warn:false};
+  if (id === 'calculate') return {text:`${base} · 4 个入口`, warn:false};
+  if (id === 'legacyAdapter') return {text:`${base} · 1 个入口`, warn:false};
+  if (id === 'legacyDiscount') return {text:`${base} · 1 个入口`, warn:false};
+  if (id === 'formatReceipt') {
+    const hasVisibleCaller = testVisible('testReceipt');
+    return hasVisibleCaller ? {text:`${base} · 1 个入口`, warn:false} : {text:`${base} · 上游均被排除`, warn:true};
+  }
+  return {text:base, warn:false};
+}
+
+function changeRowHtml(id) {
+  const c = CHANGES[id];
+  const st = statusOfChange(c);
+  const meta = changeRowMeta(id);
+  const active = state.drawer && state.drawer.type === 'change' && state.drawer.changeId === id;
+  const glyph = c.kind === 'nonmethod' ? (c.status === 'added' ? '+' : '~') : st.glyph;
+  const glyphCls = c.kind === 'nonmethod' ? (c.status === 'added' ? 'add' : 'mod') : st.cls;
+  return `<button class="item-row ${active ? 'active' : ''}" data-change="${id}" title="查看 ${esc(c.display)} 的 diff">
+    <span class="glyph ${glyphCls}">${glyph}</span>
+    <span class="row-main">
+      <span class="row-name">${esc(c.display)}</span>
+      <span class="row-meta ${meta.warn ? 'warn' : ''}">${esc(meta.text)}</span>
+    </span>
+    <span class="row-side"><span class="row-stat">${statInline(c.stat)}</span></span>
+  </button>`;
+}
+
+function renderChangesTab() {
+  let html = `<div class="side-intro">图内 ${GRAPH_CHANGE_ORDER.length} 个方法变更。<br>点击条目查看方法级 diff，并在图中定位对应节点。</div>`;
+  const order = ['src/main/java/com/acme/checkout/pricing/CouponStack.java','src/main/java/com/acme/checkout/pricing/OrderTotalCalculator.java','src/main/java/com/acme/checkout/legacy/LegacyPricingAdapter.java','src/main/java/com/acme/checkout/legacy/LegacyDiscount.java','src/main/java/com/acme/checkout/receipt/ReceiptFormatter.java'];
+  for (const file of order) {
+    const ids = GRAPH_CHANGE_ORDER.filter(id => CHANGES[id].file === file);
+    if (!ids.length) continue;
+    const group = getFileGroups(ids)[0];
+    html += `<div class="file-group">${fileHeadHtml(group)}${ids.map(changeRowHtml).join('')}</div>`;
+  }
+
+  if (generatedExcluded()) {
+    if (!state.generatedRevealed) {
+      html += `<div class="excluded-card">
+        <div class="excl-title">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="5.7"/><path d="M3.9 3.9l8.2 8.2"/></svg>
+          1 个变更对象被排除
+        </div>
+        <div class="excl-path">src/main/java/com/acme/checkout/generated/GeneratedPricingMatrix.java</div>
+        <div class="excl-reason">匹配 ${patternsCode(matchedPatterns(state.config.asChanged.patterns, CHANGES.generated.file))} · 生成文件不进入种子集合</div>
+        <div class="excl-actions">
+          <button class="mini-btn primary" data-action="reveal-generated">临时显示</button>
+          <span class="excl-hint">不改配置，仅本次会话</span>
+        </div>
+      </div>`;
+    } else {
+      html += `<div class="excluded-card revealed">
+        <div class="excl-title">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.2 8.4l3 3 6.6-7"/></svg>
+          已临时显示 1 个变更对象
+        </div>
+        <div class="excl-path">src/main/java/com/acme/checkout/generated/GeneratedPricingMatrix.java</div>
+        <div class="excl-reason">已放入「孤立」页，仅本次会话有效。</div>
+        <div class="excl-actions">
+          <button class="mini-btn" data-action="hide-generated">收起</button>
+          <span class="excl-hint">不改写 <code>.review-graph.yml</code></span>
+        </div>
+      </div>`;
+    }
+  } else if (!state.config.asChanged.enabled) {
+    html += `<div class="info-card"><strong>变更对象排除规则已关闭。</strong> 生成文件目前作为普通孤立变更显示在「孤立」页；重新开启后才会被隐藏。</div>`;
+  }
+
+  html += `<div class="side-note">孤立变更（${counts().isolated} 项）不参与任何反向链路，统一列在「孤立」页。</div>`;
+  return html;
+}
+
+function entryRowHtml(id, opts = {}) {
+  const n = NODE[id];
+  const reach = fullReachChanges(id);
+  const isMain = MAIN_ENTRIES.includes(id);
+  const folded = isMain && state.mainEntryState[id] === 'folded';
+  const active = state.highlightEntry === id;
+  let flag = '';
+  if (folded) flag = `<span class="row-flag folded">折叠</span>`;
+  else if (opts.ruleOff) flag = `<span class="row-flag">规则关闭</span>`;
+  else if (n.kind === 'entry') flag = `<span class="row-flag open">已展开</span>`;
+  const meta = `到达 ${reach} 个变更${n.kind === 'test' ? ' · 测试调用方' : ''}`;
+  return `<button class="item-row entry-row ${active ? 'is-hl' : ''}" data-entry="${id}" title="${esc(n.display)}">
+    <span class="glyph entry">${n.kind === 'test' ? 'T' : '◇'}</span>
+    <span class="row-main">
+      <span class="row-name">${esc(n.display)}</span>
+      <span class="row-meta">${meta}</span>
+    </span>
+    ${flag}
+  </button>`;
+}
+
+function excludedEntryRowHtml(testId, targetDisplay) {
+  const n = NODE[testId];
+  const revealed = !!state.tempReveals[testId];
+  const active = state.highlightEntry === testId;
+  const pathShort = n.owner;
+  const pats = matchedPatterns(state.config.asUpstream.patterns, n.file);
+  return `<div class="excl-row ${active ? 'is-hl' : ''}">
+    <div class="excl-row-main">
+      <div class="row-name" title="${esc(n.file)}">${esc(pathShort)} › ${esc(n.name)}</div>
+      <div class="row-meta">调用 ${esc(targetDisplay)} · 匹配 ${patternsCode(pats)}</div>
+    </div>
+    <button class="mini-btn ${revealed ? '' : 'primary'}" data-action="toggle-test" data-test="${testId}">${revealed ? '收起' : '临时展开'}</button>
+  </div>`;
+}
+
+function renderEntriesTab() {
+  let html = `<div class="side-intro">入口 = 并集图中没有上游调用方的节点；不预设入口类型。点击入口可高亮其到变更方法的完整路径。</div>`;
+  const foldedMain = MAIN_ENTRIES.filter(id => state.mainEntryState[id] === 'folded');
+  const expandedMain = MAIN_ENTRIES.filter(id => state.mainEntryState[id] === 'expanded');
+  const ruleOn = state.config.asUpstream.enabled;
+  const excludedTests = TEST_NODES.filter(id => testExcludedBy(id));
+
+  const expandedRows = [entryRowHtml('legacy-entry')];
+  expandedMain.forEach(id => expandedRows.push(entryRowHtml(id)));
+  for (const id of TEST_NODES) {
+    if (testExcludedBy(id)) continue;
+    expandedRows.push(entryRowHtml(id, ruleOn ? {} : {ruleOff:true}));
+  }
+  html += `<div class="section-head">已展开 <span class="sh-count">${expandedRows.length}</span></div>`;
+  html += `<div class="entry-list">${expandedRows.join('')}</div>`;
+
+  if (foldedMain.length > 0) {
+    html += `<div class="section-head">折叠在计数节点中 <span class="sh-count">${foldedMain.length}</span></div>`;
+    html += `<div class="entry-list">${foldedMain.map(id => entryRowHtml(id)).join('')}</div>`;
+    html += `<div class="side-hint">画布上的计数节点可一次展开全部；点击单个入口只展开该组并高亮路径；工具栏「聚焦 2 跳」可重新折叠。</div>`;
+  }
+
+  if (excludedTests.length > 0) {
+    html += `<div class="section-head">被排除的上游调用方 <span class="sh-count">${excludedTests.length}</span></div>`;
+    html += `<div class="entry-list">
+      ${excludedTests.map(id => excludedEntryRowHtml(id, id === 'testReceipt' ? 'formatReceiptCoupons' : 'CouponStack.apply')).join('')}
+    </div>`;
+    const pats = [...new Set(excludedTests.flatMap(id => matchedPatterns(state.config.asUpstream.patterns, NODE[id].file)))];
+    html += `<div class="side-hint">匹配 ${patternsCode(pats)} 的调用方不参与默认反向遍历。临时展开只影响当前会话，不写回 <code>.review-graph.yml</code>。</div>`;
+  } else if (!ruleOn) {
+    html += `<div class="info-card"><strong>上游排除规则已关闭。</strong> 两个测试调用方已作为普通入口直接显示在画布中。</div>`;
+  } else {
+    html += `<div class="info-card"><strong>上游排除规则已开启，但没有模式命中示例中的调用方。</strong> 测试调用方目前作为普通入口显示。</div>`;
+  }
+  return html;
+}
+
+function isolatedGroupHtml() {
+  const list = [...ISOLATED_ORDER];
+  if (generatedVisible()) list.push('generated');
+  const groups = new Map();
+  for (const id of list) {
+    const c = CHANGES[id];
+    if (!groups.has(c.file)) groups.set(c.file, []);
+    groups.get(c.file).push(id);
+  }
+  let html = '';
+  const order = ['src/main/java/com/acme/checkout/config/FeatureFlags.java','src/main/java/com/acme/checkout/pricing/CouponCodeNormalizer.java','src/main/java/com/acme/checkout/pricing/CouponStackResult.java','src/main/java/com/acme/checkout/generated/GeneratedPricingMatrix.java'];
+  for (const file of order) {
+    const ids = groups.get(file);
+    if (!ids) continue;
+    const st = ids.reduce((acc, id) => { acc.add += CHANGES[id].stat.add; acc.del += CHANGES[id].stat.del; return acc; }, {add:0, del:0});
+    html += `<div class="file-group">
+      <div class="file-head">
+        <span class="file-badge">JAVA</span>
+        <span class="file-path" title="${esc(file)}">${esc(file)}</span>
+        <span class="file-stat">${statInline(st)}</span>
+      </div>
+      ${ids.map(id => isolatedRowHtml(id)).join('')}
+    </div>`;
+  }
+  return html;
+}
+
+function isolatedRowHtml(id) {
+  const c = CHANGES[id];
+  const st = statusOfChange(c);
+  const active = state.drawer && state.drawer.type === 'change' && state.drawer.changeId === id;
+  const glyph = c.status === 'added' ? '+' : '~';
+  const glyphCls = c.status === 'added' ? 'add' : 'mod';
+  let meta = '', warn = false, extraCls = '';
+  if (id === 'featureFlag') meta = `L${c.range} · 非方法变更 · 静态常量`;
+  else if (id === 'normalizeCouponCode') meta = `L${c.range} · 0 个调用方`;
+  else if (id === 'stackResult') meta = `L${c.range} · 非方法变更 · 类型定义`;
+  else if (id === 'generated') {
+    if (isTempGenerated()) { meta = `L${c.range} · 临时显示 · 配置排除`; extraCls = 'is-temp-row'; warn = true; }
+    else if (!state.config.asChanged.enabled) { meta = `L${c.range} · 规则关闭 · 生成文件`; extraCls = 'is-temp-row is-ruleoff'; }
+    else { meta = `L${c.range} · 非方法变更 · 生成文件`; }
+  }
+  return `<button class="item-row iso-row ${extraCls} ${active ? 'active' : ''}" data-change="${id}" title="查看 ${esc(c.display)} 的 diff">
+    <span class="glyph ${glyphCls}">${glyph}</span>
+    <span class="row-main">
+      <span class="row-name">${esc(c.name)}</span>
+      <span class="row-meta ${warn ? 'warn' : ''}">${esc(meta)}</span>
+    </span>
+    <span class="row-side"><span class="row-stat">${statInline(c.stat)}</span></span>
+  </button>`;
+}
+
+function renderIsolatedTab() {
+  let html = `<div class="side-intro">没有参与任何反向调用链路的变更。按文件分组列出，点击同样打开 diff；非方法变更不会被丢弃。</div>`;
+  if (isTempGenerated()) {
+    html += `<div class="info-card temp">
+      <span><strong>1 个生成文件变更</strong>正在临时显示，仅本次会话有效。</span>
+      <button class="mini-btn" data-action="hide-generated">收起</button>
+    </div>`;
+  }
+  if (!state.config.asChanged.enabled) {
+    html += `<div class="info-card"><strong>变更对象排除规则已关闭。</strong> 生成文件 <code>src/main/java/com/acme/checkout/generated/GeneratedPricingMatrix.java</code> 现在作为普通孤立变更显示。</div>`;
+  }
+  html += isolatedGroupHtml();
+  html += `<div class="side-note">非方法变更包括 package / import、静态常量、配置和类型定义等。它们没有方法节点，因此不进入上游链路，但仍在此完整保留 diff。</div>`;
+  return html;
+}
+
+function renderSidebar() {
+  const c = counts();
+  const tabs = [
+    ['changes','变更',c.changes],
+    ['entries','入口',c.entries],
+    ['isolated','孤立',c.isolated]
+  ].map(([id,label,num]) => `<button class="tab ${state.tab === id ? 'active' : ''}" role="tab" aria-selected="${state.tab === id}" data-tab="${id}">${label}<b>${num}</b></button>`).join('');
+  let body = '';
+  if (state.tab === 'changes') body = renderChangesTab();
+  else if (state.tab === 'entries') body = renderEntriesTab();
+  else body = renderIsolatedTab();
+  sidebarEl.innerHTML = `
+    <div class="tabs" role="tablist" aria-label="审查导航">${tabs}</div>
+    <div class="sidebar-body" id="sidebar-body">${body}</div>
+    <div class="sidebar-foot">
+      <span class="foot-dot"></span><span>确定性分析 · 本地运行 · 不调用 LLM</span><span class="foot-note">原型 · 示例数据</span>
+    </div>`;
+}
+
+/* ============================================================
+   顶部摘要
+   ============================================================ */
+function renderTopSummary() {
+  let add = 0, del = 0;
+  for (const id of GRAPH_CHANGE_ORDER) { add += CHANGES[id].stat.add; del += CHANGES[id].stat.del; }
+  for (const id of ISOLATED_ORDER) { add += CHANGES[id].stat.add; del += CHANGES[id].stat.del; }
+  if (generatedVisible()) { add += CHANGES.generated.stat.add; del += CHANGES.generated.stat.del; }
+  const hiddenChanged = generatedExcluded() && !state.generatedRevealed ? 1 : 0;
+  let hiddenCallers = 0;
+  for (const id of TEST_NODES) {
+    if (testExcludedBy(id) && !state.tempReveals[id]) hiddenCallers++;
+  }
+  const isolatedCount = 3 + (generatedVisible() ? 1 : 0);
+  const title = `${hiddenChanged} 个变更对象因 asChanged 被排除；${hiddenCallers} 个上游调用方因 asUpstream 被隐藏。点击「排除规则」调整。`;
+  topSummaryEl.title = title;
+  topSummaryEl.innerHTML = `
+    <span class="sum-add plus">+${add}</span><span class="sum-del minus">−${del}</span>
+    <span class="sum-sep"></span>
+    <span class="sum-seed">6 图内方法</span><span class="sum-dot sum-seed">·</span>
+    <span>${isolatedCount} 孤立</span>
+    ${hiddenChanged ? `<span class="sum-sep"></span><span class="sum-warn">${hiddenChanged} 排除</span>` : ''}
+  `;
+}
+
+/* ============================================================
+   图渲染
+   ============================================================ */
+const NODE_STATUS_LABEL = {modified:'修改', added:'新增', deleted:'删除', context:'上下文'};
+
+function nodeAriaLabel(n) {
+  if (n.kind === 'fold') return '折叠的上游入口，点击展开';
+  if (n.kind === 'test') return `${n.display}，被排除的测试调用方，点击高亮路径`;
+  if (n.kind === 'entry') return `${n.display}，入口，点击高亮到变更的完整路径`;
+  if (n.kind === 'change') return `${n.display}，${NODE_STATUS_LABEL[CHANGES[n.changeId].status]}，点击查看方法级 diff`;
+  return `${n.display}，上下文节点，点击查看节点信息与只读源码`;
+}
+
+function nodeInnerHtml(n, id) {
+  if (n.kind === 'fold') {
+    const folded = state.mainEntryState;
+    const cnt = MAIN_ENTRIES.filter(id => folded[id] === 'folded').length;
+    return `<span class="fold-icon">⋯</span>
+      <span class="fold-text"><span class="fold-title">${cnt} 个上游入口</span><span class="fold-sub">已折叠 · 点击展开</span></span>
+      <span class="fold-arrow">›</span>`;
+  }
+  let badge = '';
+  if (n.kind === 'change') {
+    const st = statusOfChange(CHANGES[n.changeId]);
+    badge = `<span class="nbadge ${st.cls}">${st.glyph} ${st.label}</span>`;
+  } else if (n.kind === 'entry') {
+    badge = `<span class="ntag">入口</span>`;
+  } else if (n.kind === 'test') {
+    badge = isTempTest(id) ? `<span class="ntag temp">临时展开</span>` : `<span class="ntag">入口</span>`;
+  } else if (n.tag) {
+    badge = `<span class="ntag ${n.tag === '调用环' ? 'cycle' : ''}">${n.tag}</span>`;
+  }
+  let stat = '';
+  if (n.kind === 'change') stat = `<span class="n-stat">${statInline(CHANGES[n.changeId].stat)}</span>`;
+  return `<span class="n-top"><span class="n-owner">${esc(n.owner)}</span>${badge}</span>
+    <span class="n-name">${esc(n.name)}</span>
+    <span class="n-bot"><span class="n-file">${esc(n.lineLabel)}</span>${stat}</span>`;
+}
+
+function renderGraph() {
+  const vis = computeVisible();
+  const hl = computeHighlight();
+  const selectedId = state.selectedNodeId;
+
+  /* --- edges --- */
+  let edgeSvg = `<defs>
+    <marker id="arr-existing" viewBox="0 0 8 8" refX="7.400" refY="4" markerWidth="6.4" markerHeight="6.4" orient="auto"><path d="M0.6 0.9 L7.400 4 L0.6 7.1 z" fill="#8C94A3"/></marker>
+    <marker id="arr-added" viewBox="0 0 8 8" refX="7.400" refY="4" markerWidth="6.4" markerHeight="6.4" orient="auto"><path d="M0.6 0.9 L7.400 4 L0.6 7.1 z" fill="#1C7C54"/></marker>
+    <marker id="arr-removed" viewBox="0 0 8 8" refX="7.400" refY="4" markerWidth="6.4" markerHeight="6.4" orient="auto"><path d="M0.6 0.9 L7.400 4 L0.6 7.1 z" fill="#B23A2F"/></marker>
+    <marker id="arr-accent" viewBox="0 0 8 8" refX="7.400" refY="4" markerWidth="6.2" markerHeight="6.2" orient="auto"><path d="M0.6 0.9 L7.400 4 L0.6 7.1 z" fill="#2557D6"/></marker>
+  </defs>`;
+
+  const labelsHtml = [];
+  const allVisibleEdges = [];
+
+  if (vis.folded.length > 0) {
+    const d = `M ${rx('fold')} 210 C 258 210, 276 210, ${tx('quote') - 3} 210`;
+    edgeSvg += `<path class="edge st-existing" d="${d}" data-edge="e-fold-quote"/>`;
+  }
+  for (const e of EDGES) {
+    if (!vis.edgeIds.has(e.id)) continue;
+    allVisibleEdges.push(e);
+    const isTemp = !!e.tempEdge && isTempTest(e.from);
+    let cls = `edge st-${e.status}`;
+    if (e.conf === 'INFERRED') cls += ' conf-inferred';
+    if (e.conf === 'AMBIGUOUS') cls += ' conf-ambiguous';
+    if (isTemp) cls += ' is-temp-edge';
+    if (hl) cls += hl.edges.has(e.id) ? ' is-hl' : ' dim';
+    const dAttr = typeof e.d === 'function' ? e.d() : e.d;
+    edgeSvg += `<path class="${cls}" d="${dAttr}" data-edge="${e.id}"><title>${esc(edgeTitle(e))}</title></path>`;
+  }
+
+  for (const e of allVisibleEdges) {
+    if (!e.label) continue;
+    const isTemp = !!e.tempEdge && isTempTest(e.from);
+    if (e.label.cls.includes('temp') && !isTemp) continue;
+    let cls = `elabel ${e.label.cls}`;
+    if (hl) cls += hl.edges.has(e.id) ? ' hl' : ' dim';
+    labelsHtml.push(`<span class="${cls}" style="left:${e.label.x}px;top:${e.label.y}px">${esc(e.label.text)}</span>`);
+  }
+
+  edgeLayerEl.innerHTML = edgeSvg;
+
+  /* --- nodes --- */
+  const nodesHtml = [];
+  for (const [id, n] of Object.entries(NODE)) {
+    if (!vis.nodeIds.has(id)) continue;
+    let cls = 'node';
+    if (n.kind === 'fold') cls += ' fold-node';
+    else {
+      const st = n.kind === 'change' ? CHANGES[n.changeId].status : 'context';
+      cls += ` state-${st}`;
+      if (n.kind === 'test' && isTempTest(id)) cls += ' is-temp';
+      if (hl && !hl.nodes.has(id)) cls += ' dim';
+      if (hl && state.highlightEntry === id) cls += ' is-hl-root';
+      if (!hl && selectedId === id) cls += ' is-selected';
+    }
+    const style = `left:${n.x}px;top:${n.y}px;width:${n.w}px;height:${n.h}px`;
+    const title = nodeAriaLabel(n);
+    nodesHtml.push(`<button type="button" class="${cls}" style="${style}" data-node="${id}" aria-label="${esc(title)}" title="${esc(n.kind === 'change' ? CHANGES[n.changeId].ownerKind + ' · ' + n.display : title)}">${nodeInnerHtml(n, id)}</button>`);
+  }
+  nodeLayerEl.innerHTML = nodesHtml.join('');
+
+  /* --- overlay: cycle pill / boundary chips / collapse chip --- */
+  let overlay = '';
+  const cycleDim = hl && !['apply','mergeTier','revalidate'].some(id => hl.nodes.has(id));
+  overlay += `<div class="cycle-pill ${cycleDim ? 'dim' : ''}" style="left:596px;top:440px">↻ 调用环 · 3 个方法 <span class="cp-sub">head 存在</span></div>`;
+
+  const chipDefs = [
+    {testId:'testApply', x:912, y:251, w:174, text:'排除 1 个上游', revealedText:'已临时展开 · 收起', allHidden:false},
+    {testId:'testReceipt', x:596, y:603, w:212, text:'1 个上游被排除', revealedText:'已临时展开 · 收起', allHidden:true}
+  ];
+  if (state.config.asUpstream.enabled) {
+    for (const cd of chipDefs) {
+      if (!testExcludedBy(cd.testId)) continue;
+      const revealed = !!state.tempReveals[cd.testId];
+      const label = revealed ? cd.revealedText : `${cd.text} · 展开`;
+      const chipDim = hl && !hl.nodes.has(cd.testId === 'testApply' ? 'apply' : 'receipt');
+      overlay += `<button type="button" class="boundary-chip ${revealed ? 'revealed' : ''} ${chipDim ? 'dim' : ''}" data-chip="${cd.testId}" style="left:${cd.x}px;top:${cd.y}px;width:${cd.w}px" ` +
+        `title="${cd.allHidden && !revealed ? '该变更方法的所有上游调用方均被排除规则隐藏；点击临时展开一层' : revealed ? '收起临时展开的调用方' : '点击临时展开 1 层被排除的上游调用方，不写入配置'}">` +
+        `${revealed ? '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.2 8.4l3 3 6.6-7"/></svg>' : '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="5.7"/><path d="M3.9 3.9l8.2 8.2"/></svg>'}` +
+        `<span>${label}</span></button>`;
+    }
+  }
+  if (vis.expanded.length > 0) {
+    const label = `收起 ${vis.expanded.length} 个入口`;
+    overlay += `<button type="button" class="collapse-chip" data-action="collapse-entries" style="left:18px;top:420px" title="把已展开的入口重新折叠为计数节点">${label}<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 7.4L6 3.900L9.500 7.400"/></svg></button>`;
+  }
+  overlayLayerEl.innerHTML = overlay;
+  labelLayerEl.innerHTML = labelsHtml.join('');
+}
+
+function edgeTitle(e) {
+  const st = e.status === 'added' ? '新增调用' : e.status === 'removed' ? '已删除调用' : '原有调用';
+  const cf = e.conf === 'EXTRACTED' ? 'EXTRACTED：语法可解析的唯一目标' : e.conf === 'INFERRED' ? 'INFERRED：按注册表 / 类型线索推断，存在 1 个候选' : 'AMBIGUOUS：多个候选目标';
+  return `${st} · ${cf}`;
+}
+
+/* ============================================================
+   Diff 与抽屉
+   ============================================================ */
+const DIFF_CAPTIONS = {
+  unified: '整行底色 = 行级变化；深色片段 = 行内变化',
+  before: '改动前完整方法 · 深色片段 = 被替换或删除的片段',
+  after: '改动后完整方法 · 深色片段 = 新增或替换后的片段'
+};
+const DIFF_META_RIGHT = {
+  unified: 'base a17c2f4 → head 9d81be0',
+  before: 'base @ a17c2f4',
+  after: 'head @ 9d81be0'
+};
+
+/* ============================================================
+   行内差异（intra-line / token 级）
+   问题：行级 diff 把「只改了几个词」的一行整行标红再整行标绿，读者还得自己找差异。
+   做法：hunk 内连续的 del 块与 add 块按 token 相似度单调配对（≥ 0.5），
+        配对行再做 token 级 LCS；不配对或相似度过低的行保持整行底色。
+   ============================================================ */
+const INLINE_TOKEN_RE = /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\/\/.*$|\b[A-Za-z_$][\w$]*\b|\d+(?:\.\d+)?|\s+|[^\s])/g;
+const INLINE_MAX_TOKENS = 400;
+const INLINE_SIM_MIN = 1000; // 0.5 * 2000
+
+function tokenizeInline(text) {
+  return String(text).match(INLINE_TOKEN_RE) || [];
+}
+
+function tokenLcsLength(A, B) {
+  const n = A.length, m = B.length;
+  if (!n || !m) return 0;
+  let prev = new Uint16Array(m + 1);
+  for (let i = 1; i <= n; i++) {
+    const cur = new Uint16Array(m + 1);
+    for (let j = 1; j <= m; j++) {
+      cur[j] = A[i - 1] === B[j - 1] ? prev[j - 1] + 1 : Math.max(prev[j], cur[j - 1]);
+    }
+    prev = cur;
+  }
+  return prev[m];
+}
+
+/* 两行 token 相似度，放大为 0–2000 的整数，避免浮点并列 */
+function inlineLineScore(A, B) {
+  const n = A.length, m = B.length;
+  if (!n && !m) return 2000;
+  if (!n || !m || n > INLINE_MAX_TOKENS || m > INLINE_MAX_TOKENS) return 0;
+  return Math.round(2000 * (2 * tokenLcsLength(A, B)) / (n + m));
+}
+
+function inlineTokenDiff(A, B) {
+  const n = A.length, m = B.length;
+  const dp = Array.from({length:n + 1}, () => new Uint16Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = m - 1; j >= 0; j--) {
+      dp[i][j] = A[i] === B[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+    }
+  }
+  const raw = [];
+  const push = (k, text) => {
+    if (!text) return;
+    const last = raw[raw.length - 1];
+    if (last && last.k === k) last.text += text; else raw.push({k, text});
+  };
+  let i = 0, j = 0;
+  while (i < n && j < m) {
+    if (A[i] === B[j]) { push('eq', A[i]); i++; j++; }
+    else if (dp[i + 1][j] >= dp[i][j + 1]) { push('del', A[i]); i++; }
+    else { push('ins', B[j]); j++; }
+  }
+  while (i < n) push('del', A[i++]);
+  while (j < m) push('ins', B[j++]);
+  // 纯空白变化不单独做行内标记：并回 eq，只保留整行底色
+  const segs = [];
+  for (const s of raw) {
+    const k = (s.k !== 'eq' && /^\s+$/.test(s.text)) ? 'eq' : s.k;
+    const last = segs[segs.length - 1];
+    if (last && last.k === k) last.text += s.text; else segs.push({k, text:s.text});
+  }
+  return segs;
+}
+
+/* 在一个 del 块和一个 add 块之间做单调配对（加权 LCS），返回 [delIdx, addIdx] 列表 */
+function alignChangedLines(dels, adds) {
+  const dTok = dels.map(l => tokenizeInline(l.code));
+  const aTok = adds.map(l => tokenizeInline(l.code));
+  const n = dels.length, m = adds.length;
+  const score = Array.from({length:n}, (_, i) => Array.from({length:m}, (_, j) => inlineLineScore(dTok[i], aTok[j])));
+  const dp = Array.from({length:n + 1}, () => new Int32Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = m - 1; j >= 0; j--) {
+      let best = Math.max(dp[i + 1][j], dp[i][j + 1]);
+      if (score[i][j] >= INLINE_SIM_MIN) {
+        const take = dp[i + 1][j + 1] + score[i][j];
+        if (take > best) best = take;
+      }
+      dp[i][j] = best;
+    }
+  }
+  const pairs = [];
+  let i = 0, j = 0;
+  while (i < n && j < m) {
+    const s = score[i][j];
+    if (s >= INLINE_SIM_MIN && dp[i][j] === dp[i + 1][j + 1] + s) { pairs.push([i, j]); i++; j++; }
+    else if (dp[i + 1][j] >= dp[i][j + 1]) i++;
+    else j++;
+  }
+  return pairs;
+}
+
+/* 为整个变更对象计算行内片段；结果按旧行号 / 新行号索引，Unified、Before、After 共用 */
+function getInlineSpans(c) {
+  if (c._inlineReady) return c._inline;
+  const oldMap = new Map(), newMap = new Map();
+  const u = c.unified || [];
+  let i = 0;
+  while (i < u.length) {
+    if (u[i].t !== 'del') { i++; continue; }
+    const dels = [];
+    while (i < u.length && u[i].t === 'del') dels.push(u[i++]);
+    const adds = [];
+    while (i < u.length && u[i].t === 'add') adds.push(u[i++]);
+    if (!adds.length) continue;
+    for (const [di, ai] of alignChangedLines(dels, adds)) {
+      const a = tokenizeInline(dels[di].code), b = tokenizeInline(adds[ai].code);
+      if (a.length > INLINE_MAX_TOKENS || b.length > INLINE_MAX_TOKENS) continue;
+      const segs = inlineTokenDiff(a, b);
+      const oldSegs = segs.filter(s => s.k !== 'ins').map(s => s.k === 'del' ? {k:'del', text:s.text} : {k:'eq', text:s.text});
+      const newSegs = segs.filter(s => s.k !== 'del').map(s => s.k === 'ins' ? {k:'ins', text:s.text} : {k:'eq', text:s.text});
+      if (oldSegs.some(s => s.k === 'del')) oldMap.set(dels[di].oldN, oldSegs);
+      if (newSegs.some(s => s.k === 'ins')) newMap.set(adds[ai].newN, newSegs);
+    }
+  }
+  c._inline = {oldMap, newMap};
+  c._inlineReady = true;
+  return c._inline;
+}
+
+function inlineHtml(segs) {
+  return segs.map(s => {
+    if (s.k === 'eq') return hl(s.text);
+    if (s.k === 'del') return `<del class="inl inl-del" title="此行内被删除或替换的片段">${esc(s.text)}</del>`;
+    return `<ins class="inl inl-add" title="此行内新增或替换后的片段">${esc(s.text)}</ins>`;
+  }).join('');
+}
+
+function diffRowHtml(kind, oldN, newN, sign, code, segs) {
+  const cls = kind === 'add' ? 'add' : kind === 'del' ? 'del' : 'plain';
+  const codeHtml = segs && segs.some(s => s.k !== 'eq') ? inlineHtml(segs) : hl(code);
+  return `<div class="diff-row ${cls}"><span class="ln">${oldN ?? ''}</span><span class="ln">${newN ?? ''}</span><span class="sg">${sign}</span><code>${codeHtml}</code></div>`;
+}
+
+function diffHtml(c, tab) {
+  const fileLabel = esc(c.file);
+  const spans = getInlineSpans(c);
+  let meta = '';
+  let body = '';
+  if (tab === 'unified') {
+    meta = `<div class="diff-meta"><span class="dpath">${fileLabel}</span><span>${DIFF_META_RIGHT.unified}</span></div>`;
+    if (!c.unified.length) {
+      body = `<div class="diff-empty">没有可显示的差异片段。</div>`;
+    } else {
+      body = `<div class="diff-view" role="table" aria-label="Unified diff">${c.unified.map(l => {
+        if (l.t === 'hunk') return `<div class="diff-row hunk">${esc(l.code)}</div>`;
+        if (l.t === 'add') return diffRowHtml('add', '', l.newN, '+', l.code, spans.newMap.get(l.newN));
+        if (l.t === 'del') return diffRowHtml('del', l.oldN, '', '−', l.code, spans.oldMap.get(l.oldN));
+        return diffRowHtml('ctx', l.oldN, l.newN, '', l.code);
+      }).join('')}</div>`;
+    }
+  } else if (tab === 'before') {
+    meta = `<div class="diff-meta"><span class="dpath">${fileLabel}</span><span>${DIFF_META_RIGHT.before}</span></div>`;
+    if (!c.before.length) {
+      body = `<div class="diff-empty">${c.status === 'added' ? '该方法在改动前不存在，没有 Before 内容。' : '没有可显示的 Before 内容。'}</div>`;
+    } else {
+      body = `<div class="diff-view" role="table" aria-label="Before 视图">${c.before.map(l => diffRowHtml(l.k === 'del' ? 'del' : 'ctx', l.n, '', l.k === 'del' ? '−' : '', l.code, l.k === 'del' ? spans.oldMap.get(l.n) : null)).join('')}</div>`;
+    }
+  } else {
+    meta = `<div class="diff-meta"><span class="dpath">${fileLabel}</span><span>${DIFF_META_RIGHT.after}</span></div>`;
+    if (!c.after.length) {
+      body = `<div class="diff-empty">${c.status === 'deleted' ? '该方法在改动后已删除，没有 After 内容。' : '没有可显示的 After 内容。'}</div>`;
+    } else {
+      body = `<div class="diff-view" role="table" aria-label="After 视图">${c.after.map(l => diffRowHtml(l.k === 'add' ? 'add' : 'ctx', '', l.n, l.k === 'add' ? '+' : '', l.code, l.k === 'add' ? spans.newMap.get(l.n) : null)).join('')}</div>`;
+    }
+  }
+  return `<div class="diff-shell">${meta}${body}</div>`;
+}
+
+/* 取图内调用关系；隐藏的测试调用方也保留在列表里，并标记为“已排除” */
+function buildRelations(nodeId) {
+  const vis = computeVisible();
+  const callers = [], callees = [];
+  for (const e of EDGES) {
+    if (e.to === nodeId) {
+      const other = NODE[e.from];
+      callers.push({e, node:other, hidden: other.kind === 'test' && !vis.nodeIds.has(other.id)});
+    }
+    if (e.from === nodeId) {
+      const other = NODE[e.to];
+      callees.push({e, node:other, hidden: other.kind === 'test' && !vis.nodeIds.has(other.id)});
+    }
+  }
+  return {callers, callees};
+}
+
+function relRowHtml(item, isCaller) {
+  const {e, node, hidden} = item;
+  const badges = [];
+  if (hidden) badges.push('<span class="mini-pill muted">已排除</span>');
+  else if (node.kind === 'test') badges.push('<span class="mini-pill acc">临时展开</span>');
+  else if (node.root) badges.push(`<span class="mini-pill muted">${node.kind === 'test' ? '入口' : '入口'}</span>`);
+  if (e.status === 'added') badges.push(`<span class="mini-pill add">边新增${e.conf === 'INFERRED' ? ' · 推断' : ''}</span>`);
+  if (e.status === 'removed') badges.push('<span class="mini-pill del">边已删除</span>');
+  if (e.cycle) badges.push('<span class="mini-pill cyc">环</span>');
+  const name = node.relName || node.display || node.name;
+  return `<button type="button" class="rel-row ${hidden ? 'is-hidden' : ''}" data-goto="${node.id}" title="${esc(name + (hidden ? ' · 点击临时展开并高亮' : ' · 点击定位'))}">
+    <span class="r-arrow" aria-hidden="true">${isCaller ? '←' : '→'}</span>
+    <span class="r-name">${esc(name)}</span>
+    <span class="rel-badges">${badges.join('')}</span>
+  </button>`;
+}
+
+function relationsHtml(nodeId) {
+  const {callers, callees} = buildRelations(nodeId);
+  const groupHtml = (title, sub, items, isCaller) => {
+    const rows = items.length
+      ? `<div class="rel-list">${items.map(it => relRowHtml(it, isCaller)).join('')}</div>`
+      : `<div class="rel-empty">${isCaller ? '没有图内上游调用方。' : '没有图内下游被调用方。'}</div>`;
+    return `<div class="rel-group">
+      <div class="rel-label">${title} <b>${items.length}</b><span style="font-weight:500;opacity:.8">${sub}</span></div>
+      ${rows}
+    </div>`;
+  };
+  return `<section class="rel-block" aria-label="调用关系">
+    <div class="rel-head"><strong>调用关系</strong><span>只列图内方法 · 可点击定位</span></div>
+    ${groupHtml('上游调用方', '调用此方法', callers, true)}
+    ${groupHtml('下游被调用', '此方法调用', callees, false)}
+  </section>`;
+}
+
+const ICON_INFO = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="5.8"/><path d="M8 7.2v3.3M8 5.1v.3"/></svg>';
+
+function relationChipsFor(c, rels) {
+  const chips = [];
+  chips.push(`<span class="chip stat"><i class="plus">+${c.stat.add}</i> <i class="minus">−${c.stat.del}</i></span>`);
+  if (c.nodeId) {
+    const visible = rels.callers.filter(x => !x.hidden).length;
+    const hidden = rels.callers.filter(x => x.hidden).length;
+    chips.push(`<span class="chip">${visible} 个调用方${hidden ? ` · ${hidden} 被排除` : ''}</span>`);
+  }
+  if (c.tags && c.tags.includes('cycle')) chips.push('<span class="chip cyc">↻ 调用环成员</span>');
+  if (c.kind === 'nonmethod') chips.push('<span class="chip">不进入方法图</span>');
+  if (c.id === 'generated' && isTempGenerated()) chips.push('<span class="chip warn">配置排除 · 临时显示</span>');
+  if (c.id === 'normalizeCouponCode') chips.push('<span class="chip warn">0 个调用方 · 孤立</span>');
+  return chips.join('');
+}
+
+function fileHeaderLabel(c) {
+  return `${c.simpleFile}:${c.range}`;
+}
+
+function renderChangeDrawer(chId) {
+  const c = CHANGES[chId];
+  const st = statusOfChange(c);
+  let rels = null;
+  if (c.nodeId) rels = buildRelations(c.nodeId);
+  const tab = state.diffTab;
+  const excludedTemp = chId === 'generated' && isTempGenerated();
+
+  let pills = `<span class="pill ${st.cls}"><b>${st.glyph}</b>${st.label}</span>`;
+  if (c.id === 'generated') pills += excludedTemp ? `<span class="pill warn"><b>⊘</b>临时显示</span>` : `<span class="pill ctx"><b>≡</b>非方法变更</span>`;
+  if (c.id === 'featureFlag' || c.id === 'stackResult') pills += `<span class="pill ctx"><b>≡</b>非方法变更</span>`;
+
+  const header = `<div class="dr-head">
+    <div class="dr-topline">
+      ${pills}
+      <span class="dr-file mono" title="${esc(c.file)}">${esc(fileHeaderLabel(c))}</span>
+      <button class="icon-close" data-action="close-drawer" aria-label="关闭弹层" title="关闭 (Esc)">×</button>
+    </div>
+    <div class="dr-title">
+      <div class="dr-kicker">${esc(c.ownerKind)}</div>
+      <h2 class="dr-name">${esc(c.name)}</h2>
+    </div>
+    ${c.signature ? `<div class="dr-sig mono">${esc(c.signature)}</div>` : ''}
+    <div class="dr-chips">${relationChipsFor(c, rels || {callers:[], callees:[]})}</div>
+  </div>`;
+
+  let relHtml = '';
+  if (c.nodeId) {
+    relHtml = relationsHtml(c.nodeId);
+  } else if (chId === 'generated' && excludedTemp) {
+    const gpats = matchedPatterns(state.config.asChanged.patterns, CHANGES.generated.file);
+    relHtml = `<div class="dr-callout warn">${ICON_INFO}<span>该文件被 <code>asChanged</code> 规则 ${patternsCode(gpats)} 隐藏。你正在临时查看它；它不参与方法链路，也不会改变默认统计，除非关闭或调整该规则。</span></div>
+      <section class="rel-block"><div class="rel-head"><strong>调用关系</strong><span>非方法变更不产生节点</span></div><div class="rel-empty">生成文件常量表不在方法图内；它没有方法级调用边，也不会出现在上游入口链路中。</div></section>`;
+  } else {
+    relHtml = `<div class="dr-callout">${ICON_INFO}<span>${c.id === 'normalizeCouponCode' ? '该方法没有任何调用方，也没有指向其他变更方法的调用路径，因此作为孤立方法变更列出。' : '这是非方法变更（package / import、静态常量、配置或类型定义），没有方法节点，因此不进入上游链路；完整 diff 仍在这里保留。'}</span></div>
+      <section class="rel-block"><div class="rel-head"><strong>方法图关系</strong><span>孤立变更区</span></div><div class="rel-empty">不在方法图内：没有可高亮的入口链路。它按文件归入「孤立」页，与图内变更享有同样的 diff 审阅能力。</div></section>`;
+  }
+
+  const tabsHtml = ['unified','before','after'].map(t => `<button role="tab" aria-selected="${tab === t}" class="${tab === t ? 'active' : ''}" data-difftab="${t}" title="${{unified:'合并 diff', before:'改动前完整方法', after:'改动后完整方法'}[t]}">${{unified:'Unified', before:'Before', after:'After'}[t]}</button>`).join('');
+
+  const seq = getSequence();
+  const idx = seq.indexOf(chId);
+  const hasPrev = idx > 0, hasNext = idx >= 0 && idx < seq.length - 1;
+
+  return `${header}
+    <div class="dr-scroll">
+      <div class="diff-bar">
+        <div class="seg diff-seg" role="tablist" aria-label="diff 视图">${tabsHtml}</div>
+        <span class="diff-caption">${DIFF_CAPTIONS[tab]}</span>
+      </div>
+      ${diffHtml(c, tab)}
+      ${relHtml}
+    </div>
+    <div class="dr-foot">
+      <button class="ghost-btn" data-action="prev" ${hasPrev ? '' : 'disabled'} title="上一条变更">← 上一条</button>
+      <span class="dr-pos"><b>${idx + 1}</b> / ${seq.length}<span class="esc-hint">Esc</span></span>
+      <button class="ghost-btn" data-action="next" ${hasNext ? '' : 'disabled'} title="下一条变更">下一条 →</button>
+    </div>`;
+}
+
+/* 上下文节点的只读源码区：无 diff 标签页、无 +/− 统计、无增删底色 */
+function contextCodeHtml(nodeId) {
+  const n = NODE[nodeId];
+  const src = CTX_CODE[nodeId];
+  if (!n || !src) return '';
+  const end = src.start + src.lines.length - 1;
+  const rows = src.lines.map((line, i) => `<div class="code-row"><span class="ln">${src.start + i}</span><code>${hl(line)}</code></div>`).join('');
+  return `<section class="code-block" aria-label="节点源码，未变更">
+    <div class="rel-head"><strong>节点源码</strong><span>未变更 · base 与 head 相同 · 只读</span></div>
+    <div class="code-wrap">
+      <div class="code-head"><span class="cpath" title="${esc(n.file)}">${esc(n.file)}:${src.start}–${end}</span><span class="ctag"><b></b>无 diff</span></div>
+      <div class="code-body" role="group" aria-label="${esc(n.display)} 的完整源码，未变更">${rows}</div>
+    </div>
+  </section>`;
+}
+
+function renderContextDrawer(nodeId) {
+  const n = NODE[nodeId];
+  const root = !!n.root;
+  let note = '';
+  if (root) note = '入口是并集图中没有上游调用方的节点。点击入口会高亮它到所有可达变更方法的完整路径。';
+  else if (nodeId === 'quote') note = '共享汇合点：多个上游入口在这里合并为同一条链路，图中只绘制一次，入边来自各个入口。它本身没有代码变更，但仍可读下面的完整源码，确认它如何调用下游计算。';
+  else if (nodeId === 'revalidate') note = '该节点位于调用环 apply → mergeTier → revalidate → apply 中。它本身没有变更；head 中真实存在这个环，因此用 ↻ 标注。下面的只读源码展示它回调用 apply 的位置。';
+  else note = '该节点本身没有代码变更，仅作为连接上游入口与变更方法的上下文保留；下面的只读源码可用来理清调用逻辑。';
+  const fileLabel = n.kind === 'test' ? n.file : (n.lineLabel || n.file);
+  const chips = [`<span class="chip">无代码变更</span>`];
+  if (root) chips.push(`<span class="chip">入口 · 0 个上游调用方</span>`);
+  if (n.tag === '汇合点') chips.push(`<span class="chip">共享汇合点 · 只绘制一次</span>`);
+  if (n.tag === '调用环') chips.push(`<span class="chip cyc">↻ 调用环成员</span>`);
+  if (nodeId === 'quote') chips.push(`<span class="chip">4 个入口汇入</span>`);
+  if (n.kind === 'test') chips.push(`<span class="chip accent">临时展开 · 仅本次会话</span>`);
+
+  return `<div class="dr-head">
+    <div class="dr-topline">
+      <span class="pill ctx"><b>·</b>上下文节点</span>
+      <span class="dr-file mono" title="${esc(n.file)}">${esc(fileLabel)}</span>
+      <button class="icon-close" data-action="close-drawer" aria-label="关闭弹层" title="关闭 (Esc)">×</button>
+    </div>
+    <div class="dr-title">
+      <div class="dr-kicker">${esc(n.owner)}${n.kind === 'test' ? ' · 测试调用方' : ' · 无代码变更'}</div>
+      <h2 class="dr-name">${esc(n.name)}</h2>
+    </div>
+    ${n.signature ? `<div class="dr-sig mono">${esc(n.signature)}</div>` : ''}
+    <div class="dr-chips">${chips.join('')}</div>
+  </div>
+  <div class="dr-scroll">
+    <div class="dr-callout">${ICON_INFO}<span>${esc(note)}</span></div>
+    ${contextCodeHtml(nodeId)}
+    ${relationsHtml(nodeId)}
+  </div>
+  <div class="dr-foot">
+    <span class="dr-pos" style="margin-left:auto"><span class="esc-hint">Esc</span></span>
+    <button class="ghost-btn" data-action="close-drawer">关闭</button>
+  </div>`;
+}
+
+const ICON_EDIT = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.3 2.9l1.8 1.8M3 13l.5-3 7.6-7.6a1.2 1.2 0 0 1 1.7 0l.8.8a1.2 1.2 0 0 1 0 1.7L6 12.5 3 13z"/></svg>';
+const ICON_TRASH = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.5h10M6.2 4.5V3.2h3.6v1.3M4.6 4.5l.6 8.1h5.6l.6-8.1M6.7 7v3.6M9.3 7v3.6"/></svg>';
+const ICON_CHECK = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.6 8.2l3 3 5.8-6"/></svg>';
+const ICON_PLUS = '<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M6 2.2v7.6M2.2 6h7.6"/></svg>';
+
+/* 草稿 → YAML 文本，用于「复制 YAML」（界面不展示配置预览） */
+function yamlFromConfig(c) {
+  const q = p => '"' + String(p).replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"';
+  const block = (name, obj) => {
+    const items = obj.patterns.length ? obj.patterns.map(p => `      - ${q(p)}`).join('\n') : '      []';
+    return `  ${name}:\n    enabled: ${obj.enabled ? 'true' : 'false'}\n    patterns:\n${items}`;
+  };
+  return `version: 1\nexclude:\n${block('asUpstream', c.asUpstream)}\n${block('asChanged', c.asChanged)}\n`;
+}
+
+/* 草稿对示例仓库的影响预估；随开关与模式增删改实时重算 */
+function previewEffect(key, d) {
+  const rule = d[key];
+  if (!rule.enabled) {
+    return key === 'asUpstream'
+      ? '规则关闭：测试调用方也会作为普通入口显示'
+      : '规则关闭：生成文件等变更不会被隐藏';
+  }
+  if (!rule.patterns.length) {
+    return key === 'asUpstream'
+      ? '规则开启但没有模式：不排除任何上游调用方'
+      : '规则开启但没有模式：不排除任何变更对象';
+  }
+  if (key === 'asUpstream') {
+    const hidden = TEST_NODES.filter(id => pathMatches(rule.patterns, NODE[id].file));
+    return hidden.length
+      ? `按当前草稿：将隐藏 ${hidden.length} 个上游调用方（测试调用方）`
+      : '按当前草稿：未匹配任何上游调用方';
+  }
+  const hit = pathMatches(rule.patterns, CHANGES.generated.file);
+  return hit
+    ? '按当前草稿：将隐藏 1 个变更对象：src/main/java/com/acme/checkout/generated/GeneratedPricingMatrix.java'
+    : '按当前草稿：未匹配任何变更对象';
+}
+
+function ruleRowHtml(key, idx, pattern) {
+  const label = esc(pattern);
+  return `<div class="rule-row" data-rule-row data-group="${key}" data-index="${idx}">
+    <code class="rule-pat">${label}</code>
+    <span class="rule-actions">
+      <button type="button" class="rule-act" data-action="edit-rule" data-group="${key}" data-index="${idx}" title="编辑 ${label}" aria-label="编辑规则 ${label}">${ICON_EDIT}</button>
+      <button type="button" class="rule-act danger" data-action="delete-rule" data-group="${key}" data-index="${idx}" title="删除 ${label}" aria-label="删除规则 ${label}">${ICON_TRASH}</button>
+    </span>
+  </div>`;
+}
+
+function ruleEditRowHtml(key, idx, ed) {
+  const isNew = idx === -1;
+  const ph = key === 'asUpstream' ? 'src/test/** 或 **/*Test.java' : '**/generated/**';
+  const err = ed.error || '';
+  return `<div class="rule-row is-editing" data-rule-editing data-group="${key}">
+    <div class="rule-edit-main">
+      <input class="rule-input ${err ? 'invalid' : ''}" data-rule-input type="text" spellcheck="false" autocomplete="off" value="${esc(ed.value)}" placeholder="${ph}" aria-label="${isNew ? '添加排除模式' : '编辑排除模式'}" aria-invalid="${err ? 'true' : 'false'}">
+      <div class="rule-err" data-rule-err role="alert">${esc(err)}</div>
+    </div>
+    <span class="rule-actions">
+      <button type="button" class="rule-act ok" data-action="save-rule" title="保存 (Enter)" aria-label="保存规则">${ICON_CHECK}</button>
+      <button type="button" class="rule-act" data-action="cancel-rule" title="取消 (Esc)" aria-label="取消编辑">×</button>
+    </span>
+  </div>`;
+}
+
+function renderConfigDrawer() {
+  const d = state.cfgDraft || cloneConfig(state.config);
+  const ed = state.cfgEdit;
+  const card = (key, title, desc) => {
+    const patterns = d[key].patterns;
+    const rows = patterns.map((p, idx) => {
+      if (ed && ed.key === key && ed.index === idx) return ruleEditRowHtml(key, idx, ed);
+      return ruleRowHtml(key, idx, p);
+    }).join('');
+    const adding = ed && ed.key === key && ed.index === -1 ? ruleEditRowHtml(key, -1, ed) : '';
+    const empty = patterns.length === 0 && !adding
+      ? `<div class="rule-empty">还没有模式；规则开启时不会排除任何对象。</div>` : '';
+    return `<div class="cfg-card">
+      <div class="cfg-row">
+        <div>
+          <div class="cfg-name">${title}<code>${key}</code></div>
+          <div class="cfg-desc">${desc}</div>
+        </div>
+        <button type="button" class="switch ${d[key].enabled ? 'on' : ''}" role="switch" aria-checked="${d[key].enabled}" aria-label="${title}" data-cfg-toggle="${key}"><span></span></button>
+      </div>
+      <div class="rule-list" data-rule-list="${key}">${rows}${adding}${empty}</div>
+      <div class="cfg-rule-foot">
+        <button type="button" class="rule-add" data-action="add-rule" data-group="${key}" title="添加一条路径模式（先进入草稿）">${ICON_PLUS}添加规则</button>
+        <span class="cfg-rule-count">${patterns.length} 条模式</span>
+      </div>
+      <div class="cfg-effect ${d[key].enabled ? '' : 'off'}">${d[key].enabled ? '● ' : '○ '}${esc(previewEffect(key, d))}</div>
+    </div>`;
+  };
+
+  return `<div class="dr-head">
+    <div class="dr-topline">
+      <span class="pill ctx"><b>≡</b>排除规则</span>
+      <span class="dr-file mono">.review-graph.yml</span>
+      <button class="icon-close" data-action="close-drawer" aria-label="关闭配置" title="关闭 (Esc)">×</button>
+    </div>
+    <h2 class="cfg-title">只做路径排除，不做语义排除</h2>
+    <p class="cfg-lead">两个开关相互独立：一个决定「谁算变更」，一个决定「谁算上游」。模式可以直接编辑、删除或新增，改动先进入草稿；点「应用」才会重算视图，不会改写仓库文件。</p>
+  </div>
+  <div class="dr-scroll">
+    ${card('asUpstream', '作为上游调用方时排除', '匹配的未变更方法不作为上游节点出现，反向遍历在它之前停止。默认建议排除测试，但只来自这些模式。')}
+    ${card('asChanged', '作为变更对象时排除', '匹配文件中的变更不进入种子集合，也不会触发反向遍历；界面仍会提示被隐藏的数量。')}
+    <div class="cfg-foot-note">匹配对象是仓库相对路径（POSIX 分隔符，大小写敏感的 glob）。改动先进入草稿；<strong>应用</strong>会重算视图并重置本次会话的临时展开，但不会改写仓库里的 <code>.review-graph.yml</code>；需要持久化时用「复制 YAML」贴回文件。</div>
+  </div>
+  <div class="dr-foot">
+    <button type="button" class="ghost-btn" data-action="copy-yaml" title="复制当前草稿的 YAML，便于粘贴回 .review-graph.yml">复制 YAML</button>
+    <span style="display:flex;gap:6px">
+      <button class="ghost-btn" data-action="close-drawer">取消</button>
+      <button class="primary-btn" data-action="apply-config">应用并重新计算</button>
+    </span>
+  </div>`;
+}
+
+function focusCfgInput() {
+  const inp = drawerEl.querySelector('[data-rule-input]');
+  if (!inp) return;
+  inp.focus();
+  try { inp.setSelectionRange(inp.value.length, inp.value.length); } catch (e) {}
+}
+
+function liveRuleError(ed) {
+  const v = String(ed.value || '').trim();
+  if (!v) return '模式不能为空';
+  const basic = validateGlob(v);
+  if (basic) return basic;
+  const d = state.cfgDraft;
+  if (!d) return '';
+  if (d[ed.key].patterns.some((p, i) => p === v && i !== ed.index)) return '该模式已存在于这个规则组';
+  return '';
+}
+
+function showCfgEditError(err) {
+  const row = drawerEl.querySelector('[data-rule-editing]');
+  if (!row) return;
+  const inp = row.querySelector('[data-rule-input]');
+  const errEl = row.querySelector('[data-rule-err]');
+  if (errEl) errEl.textContent = err;
+  if (inp) {
+    inp.classList.toggle('invalid', !!err);
+    inp.setAttribute('aria-invalid', err ? 'true' : 'false');
+    if (err) inp.focus();
+  }
+}
+
+/* 把当前行内编辑提交进草稿；成功返回 true。silent=true 时不弹 toast（供「应用」前自动提交） */
+function commitCfgEdit(silent) {
+  const ed = state.cfgEdit;
+  if (!ed || !state.cfgDraft) return true;
+  const err = liveRuleError(ed);
+  if (err) { ed.error = err; showCfgEditError(err); return false; }
+  const v = String(ed.value).trim();
+  const list = state.cfgDraft[ed.key].patterns;
+  let msg;
+  if (ed.index === -1) { list.push(v); msg = `已添加模式 ${v}（草稿，应用后生效）`; }
+  else { const old = list[ed.index]; list[ed.index] = v; msg = `已修改模式 ${old} → ${v}（草稿，应用后生效）`; }
+  state.cfgEdit = null;
+  if (!silent) toast(msg);
+  return true;
+}
+
+function saveCfgEdit() {
+  if (!state.cfgEdit) return;
+  if (commitCfgEdit(false)) renderDrawer();
+}
+
+function cancelCfgEdit() {
+  if (!state.cfgEdit) return;
+  state.cfgEdit = null;
+  renderDrawer();
+}
+
+function deleteRule(key, index) {
+  if (!state.cfgDraft) return;
+  const list = state.cfgDraft[key].patterns;
+  if (index < 0 || index >= list.length) return;
+  const [removed] = list.splice(index, 1);
+  state.cfgEdit = null;
+  renderDrawer();
+  toast(`已删除模式 ${removed}（草稿，应用后生效）`);
+}
+
+function copyYamlFromDraft() {
+  const d = state.cfgDraft || cloneConfig(state.config);
+  copyText(yamlFromConfig(d), '已复制当前草稿的 YAML 到剪贴板', '复制失败，请手动复制配置');
+}
+
+function renderDrawer() {
+  const d = state.drawer;
+  const isOpen = !!d;
+  drawerEl.classList.toggle('open', isOpen);
+  drawerEl.setAttribute('aria-hidden', isOpen ? 'false' : 'true');
+  configBtn.classList.toggle('is-active', !!(d && d.type === 'config'));
+  if (!isOpen) { drawerEl.innerHTML = ''; return; }
+  if (d.type === 'change') drawerEl.innerHTML = renderChangeDrawer(d.changeId);
+  else if (d.type === 'context') drawerEl.innerHTML = renderContextDrawer(d.nodeId);
+  else { drawerEl.innerHTML = renderConfigDrawer(); focusCfgInput(); }
+}
+
+/* ============================================================
+   高亮条与工具栏状态
+   ============================================================ */
+function renderChrome() {
+  const hl = computeHighlight();
+  if (hl) {
+    const rootNode = NODE[state.highlightEntry];
+    const reachedChanges = [...hl.nodes].filter(id => NODE[id] && NODE[id].kind === 'change').length;
+    highlightBarEl.classList.add('show');
+    highlightBarEl.innerHTML = `
+      <span class="hl-icon" aria-hidden="true">↳</span>
+      <span class="hl-text">入口 <b>${esc(rootNode.display)}</b> 的完整链路</span>
+      <span class="hl-stat">${reachedChanges} 个变更 · ${hl.edges.size} 条边</span>
+      <button class="hl-clear" data-action="clear-highlight" title="清除高亮 (Esc)">清除</button>`;
+  } else {
+    highlightBarEl.classList.remove('show');
+    highlightBarEl.innerHTML = '';
+  }
+  const mainStates = MAIN_ENTRIES.map(id => state.mainEntryState[id]);
+  const allFolded = mainStates.every(s => s === 'folded');
+  const allExpanded = mainStates.every(s => s === 'expanded');
+  viewFocusBtn.classList.toggle('active', allFolded);
+  viewAllBtn.classList.toggle('active', allExpanded);
+}
+
+function renderAll() {
+  renderTopSummary();
+  renderSidebar();
+  renderGraph();
+  renderDrawer();
+  renderChrome();
+}
+
+/* ============================================================
+   变更顺序 / 导航
+   ============================================================ */
+function getSequence() {
+  const seq = [...GRAPH_CHANGE_ORDER, ...ISOLATED_ORDER];
+  if (generatedVisible()) seq.push('generated');
+  return seq;
+}
+
+/* ============================================================
+   行为：抽屉 / 选中
+   ============================================================ */
+function openChange(chId, opts = {}) {
+  if (chId === 'generated' && !generatedVisible()) return;
+  const prev = state.drawer;
+  const same = prev && prev.type === 'change' && prev.changeId === chId;
+  state.highlightEntry = null;
+  if (!same) state.diffTab = 'unified';
+  state.cfgDraft = null;
+  state.drawer = {type:'change', changeId:chId};
+  const c = CHANGES[chId];
+  state.selectedNodeId = c.nodeId || null;
+  renderAll();
+  if (c.nodeId && opts.pan !== false) panToNode(c.nodeId);
+}
+
+function openContext(nodeId) {
+  state.highlightEntry = null;
+  state.cfgDraft = null;
+  state.drawer = {type:'context', nodeId};
+  state.selectedNodeId = nodeId;
+  renderAll();
+  panToNode(nodeId);
+}
+
+function closeDrawer() {
+  if (!state.drawer) return;
+  state.drawer = null;
+  state.selectedNodeId = null;
+  state.cfgDraft = null;
+  state.cfgEdit = null;
+  renderAll();
+}
+
+function openConfig() {
+  const d = state.drawer;
+  if (d && d.type === 'config') { closeDrawer(); return; }
+  state.highlightEntry = null;
+  state.selectedNodeId = null;
+  state.cfgDraft = cloneConfig(state.config);
+  state.cfgEdit = null;
+  state.drawer = {type:'config'};
+  renderAll();
+}
+
+/* ============================================================
+   入口展开 / 折叠 / 高亮
+   ============================================================ */
+function highlightEntry(id, opts = {}) {
+  if (MAIN_ENTRIES.includes(id)) {
+    state.mainEntryState[id] = 'expanded';
+  } else if (NODE[id].kind === 'test') {
+    if (testExcludedBy(id)) state.tempReveals[id] = true;
+  }
+  state.highlightEntry = id;
+  state.drawer = null;
+  state.selectedNodeId = null;
+  state.cfgDraft = null;
+  state.cfgEdit = null;
+  renderAll();
+  const label = NODE[id].display;
+  toast(`已高亮入口 ${label} 到变更方法的完整路径`);
+}
+
+function toggleEntry(id, fromList = false) {
+  if (state.highlightEntry === id) {
+    state.highlightEntry = null;
+    renderAll();
+    return;
+  }
+  if (MAIN_ENTRIES.includes(id)) {
+    const isFolded = state.mainEntryState[id] === 'folded';
+    if (isFolded) { highlightEntry(id); return; }
+    highlightEntry(id);
+    return;
+  }
+  if (NODE[id].kind === 'test') {
+    if (testExcludedBy(id) && !state.tempReveals[id]) {
+      highlightEntry(id);
+      return;
+    }
+  }
+  highlightEntry(id);
+}
+
+function toggleTest(testId, opts = {}) {
+  const currently = !!state.tempReveals[testId];
+  if (currently) {
+    state.tempReveals[testId] = false;
+    if (state.highlightEntry === testId) state.highlightEntry = null;
+    if (state.selectedNodeId === testId) { state.selectedNodeId = null; state.drawer = null; }
+    renderAll();
+    toast('已收起临时展开的测试调用方');
+  } else {
+    if (testExcludedBy(testId)) state.tempReveals[testId] = true;
+    if (opts.highlight) {
+      state.highlightEntry = testId;
+      state.drawer = null;
+      state.selectedNodeId = null;
+      state.cfgDraft = null;
+      renderAll();
+      toast(`已临时展开并高亮 ${NODE[testId].file.replace(/^tests\//, '')} › ${NODE[testId].name}`);
+    } else {
+      renderAll();
+      toast('已临时展开 1 个被排除的上游调用方（仅本次会话）');
+    }
+  }
+}
+
+function collapseEntries() {
+  const hadExpanded = MAIN_ENTRIES.some(id => state.mainEntryState[id] === 'expanded');
+  MAIN_ENTRIES.forEach(id => { state.mainEntryState[id] = 'folded'; });
+  if (state.highlightEntry && MAIN_ENTRIES.includes(state.highlightEntry)) state.highlightEntry = null;
+  renderAll();
+  if (hadExpanded) toast('已折叠回计数节点');
+}
+
+function expandAllEntries() {
+  const foldedCnt = MAIN_ENTRIES.filter(id => state.mainEntryState[id] === 'folded').length;
+  MAIN_ENTRIES.forEach(id => { state.mainEntryState[id] = 'expanded'; });
+  if (state.highlightEntry && MAIN_ENTRIES.includes(state.highlightEntry)) state.highlightEntry = null;
+  renderAll();
+  if (foldedCnt > 0) toast(`已展开 ${foldedCnt} 个上游入口`);
+}
+
+function expandFold() {
+  expandAllEntries();
+}
+
+function clearHighlight() {
+  if (!state.highlightEntry) return;
+  state.highlightEntry = null;
+  renderAll();
+}
+
+/* ============================================================
+   节点 / 行 / 关系 跳转
+   ============================================================ */
+function handleNodeClick(id) {
+  if (id === 'fold') { expandFold(); return; }
+  const n = NODE[id];
+  if (n.root) { toggleEntry(id); return; }
+  if (n.kind === 'change') { openChange(n.changeId); return; }
+  openContext(id);
+}
+
+function gotoNode(id) {
+  const n = NODE[id];
+  if (!n) return;
+  if (n.root) {
+    highlightEntry(id);
+    return;
+  }
+  if (n.kind === 'change') { openChange(n.changeId); return; }
+  openContext(id);
+}
+
+function changeSelection(chId) {
+  if (!CHANGES[chId]) return;
+  if (chId === 'generated' && !generatedVisible()) return;
+  openChange(chId);
+}
+
+function closeDrawerAndClear() {
+  if (!state.drawer && !state.highlightEntry && !state.selectedNodeId) return;
+  state.drawer = null;
+  state.selectedNodeId = null;
+  state.highlightEntry = null;
+  state.cfgDraft = null;
+  state.cfgEdit = null;
+  renderAll();
+}
+
+/* ============================================================
+   配置应用 / 生成文件临时显示
+   ============================================================ */
+function applyConfig() {
+  // 行内还有未保存的编辑时，先校验并提交；不合法就停在抽屉里让用户改
+  if (!commitCfgEdit(true)) return;
+  const next = cloneConfig(state.cfgDraft || state.config);
+  const prev = state.config;
+  state.config = next;
+  state.cfgDraft = null;
+  state.cfgEdit = null;
+  state.tempReveals = {testReceipt:false, testApply:false};
+  state.generatedRevealed = false;
+  state.drawer = null;
+  state.selectedNodeId = null;
+  if (state.highlightEntry && TEST_NODES.includes(state.highlightEntry)) state.highlightEntry = null;
+  renderAll();
+  const changed = JSON.stringify(prev) !== JSON.stringify(next);
+  toast(changed ? '排除规则已应用，视图已重新计算' : '排除规则未变化，已重置临时展开');
+}
+
+const TEST_NODES = ['testReceipt', 'testApply'];
+
+function setGeneratedRevealed(show) {
+  if (show) {
+    if (!generatedExcluded()) return;
+    state.generatedRevealed = true;
+    state.tab = 'isolated';
+    state.highlightEntry = null;
+    if (state.drawer && state.drawer.type === 'config') state.drawer = null;
+    renderAll();
+    toast('已临时显示 1 个变更对象，见「孤立」页');
+  } else {
+    if (state.drawer && state.drawer.type === 'change' && state.drawer.changeId === 'generated') {
+      state.drawer = null; state.selectedNodeId = null; state.diffTab = 'unified';
+    }
+    state.generatedRevealed = false;
+    renderAll();
+    if (generatedExcluded()) toast('已收起临时显示的生成文件变更');
+  }
+}
+
+function resetAll() {
+  state.tab = 'changes';
+  state.mainEntryState = INITIAL_MAIN_STATE();
+  state.tempReveals = {testReceipt:false, testApply:false};
+  state.generatedRevealed = false;
+  state.config = DEFAULT_CONFIG();
+  state.cfgDraft = null;
+  state.cfgEdit = null;
+  state.drawer = null;
+  state.selectedNodeId = null;
+  state.highlightEntry = null;
+  state.diffTab = 'unified';
+  renderAll();
+  fitView(true);
+  toast('已恢复默认视图与排除规则');
+}
+
+/* ============================================================
+   全局点击委托
+   ============================================================ */
+document.addEventListener('click', e => {
+  const t = e.target;
+  if (!(t instanceof Element)) return;
+
+  const actionEl = t.closest('[data-action]');
+  if (actionEl) {
+    const action = actionEl.dataset.action;
+    if (action === 'close-drawer') { closeDrawer(); return; }
+    if (action === 'clear-highlight') { clearHighlight(); return; }
+    if (action === 'open-config') { openConfig(); return; }
+    if (action === 'reset') { resetAll(); return; }
+    if (action === 'apply-config') { applyConfig(); return; }
+    if (action === 'zoom-in') { zoomBy(1.16); return; }
+    if (action === 'zoom-out') { zoomBy(1 / 1.16); return; }
+    if (action === 'fit') { fitView(true); return; }
+    if (action === 'collapse-entries') { collapseEntries(); return; }
+    if (action === 'prev') {
+      const seq = getSequence();
+      const idx = state.drawer && state.drawer.type === 'change' ? seq.indexOf(state.drawer.changeId) : -1;
+      if (idx > 0) openChange(seq[idx - 1]);
+      return;
+    }
+    if (action === 'next') {
+      const seq = getSequence();
+      const idx = state.drawer && state.drawer.type === 'change' ? seq.indexOf(state.drawer.changeId) : -1;
+      if (idx >= 0 && idx < seq.length - 1) openChange(seq[idx + 1]);
+      return;
+    }
+    if (action === 'reveal-generated') { setGeneratedRevealed(true); return; }
+    if (action === 'hide-generated') { setGeneratedRevealed(false); return; }
+    if (action === 'toggle-test') { toggleTest(actionEl.dataset.test, {highlight:true}); return; }
+    if (action === 'add-rule') {
+      state.cfgEdit = {key: actionEl.dataset.group, index: -1, value: '', error: ''};
+      renderDrawer();
+      return;
+    }
+    if (action === 'edit-rule') {
+      const key = actionEl.dataset.group, idx = Number(actionEl.dataset.index);
+      if (!state.cfgDraft) return;
+      state.cfgEdit = {key, index: idx, value: state.cfgDraft[key].patterns[idx], error: ''};
+      renderDrawer();
+      return;
+    }
+    if (action === 'save-rule') { saveCfgEdit(); return; }
+    if (action === 'cancel-rule') { cancelCfgEdit(); return; }
+    if (action === 'delete-rule') { deleteRule(actionEl.dataset.group, Number(actionEl.dataset.index)); return; }
+    if (action === 'copy-yaml') { copyYamlFromDraft(); return; }
+  }
+
+  const cfgToggle = t.closest('[data-cfg-toggle]');
+  if (cfgToggle) {
+    const key = cfgToggle.dataset.cfgToggle;
+    if (state.cfgDraft) {
+      state.cfgDraft[key].enabled = !state.cfgDraft[key].enabled;
+      renderDrawer();
+    }
+    return;
+  }
+
+  const gotoEl = t.closest('[data-goto]');
+  if (gotoEl) { gotoNode(gotoEl.dataset.goto); return; }
+
+  const diffTabEl = t.closest('[data-difftab]');
+  if (diffTabEl) {
+    state.diffTab = diffTabEl.dataset.difftab;
+    renderDrawer();
+    return;
+  }
+
+  const viewEl = t.closest('[data-view]');
+  if (viewEl) {
+    if (viewEl.dataset.view === 'focus') collapseEntries();
+    else expandAllEntries();
+    return;
+  }
+
+  const tabEl = t.closest('[data-tab]');
+  if (tabEl) {
+    state.tab = tabEl.dataset.tab;
+    renderSidebar();
+    return;
+  }
+
+  const entryEl = t.closest('[data-entry]');
+  if (entryEl) { toggleEntry(entryEl.dataset.entry, true); return; }
+
+  const changeEl = t.closest('[data-change]');
+  if (changeEl) { changeSelection(changeEl.dataset.change); return; }
+
+  const nodeEl = t.closest('[data-node]');
+  if (nodeEl) { handleNodeClick(nodeEl.dataset.node); return; }
+
+  const chipEl = t.closest('[data-chip]');
+  if (chipEl) { toggleTest(chipEl.dataset.chip, {highlight:false}); return; }
+});
+
+/* ============================================================
+   画布平移 / 缩放 / 空白点击
+   ============================================================ */
+let drag = null;
+viewportEl.addEventListener('pointerdown', e => {
+  if (e.button !== 0) return;
+  if (e.target.closest('.node,button,.boundary-chip,.collapse-chip,.cycle-pill,.elabel')) return;
+  drag = {sx:e.clientX, sy:e.clientY, ox:state.transform.x, oy:state.transform.y, moved:false, id:e.pointerId};
+  try { viewportEl.setPointerCapture(e.pointerId); } catch (_) {}
+  viewportEl.classList.add('dragging');
+});
+viewportEl.addEventListener('pointermove', e => {
+  if (!drag) return;
+  const dx = e.clientX - drag.sx, dy = e.clientY - drag.sy;
+  if (Math.abs(dx) + Math.abs(dy) > 4) drag.moved = true;
+  if (drag.moved) setTransform({x:drag.ox + dx, y:drag.oy + dy, k:state.transform.k}, false);
+});
+function endDrag(e) {
+  if (!drag) return;
+  const moved = drag.moved;
+  drag = null;
+  viewportEl.classList.remove('dragging');
+  try { viewportEl.releasePointerCapture(e.pointerId); } catch (_) {}
+  if (!moved) {
+    const t = e.target instanceof Element ? e.target : null;
+    if (t && !t.closest('.node,button,.boundary-chip,.collapse-chip,.cycle-pill')) closeDrawerAndClear();
+  }
+}
+viewportEl.addEventListener('pointerup', endDrag);
+viewportEl.addEventListener('pointercancel', () => { drag = null; viewportEl.classList.remove('dragging'); });
+
+viewportEl.addEventListener('wheel', e => {
+  e.preventDefault();
+  const factor = Math.exp(-e.deltaY * 0.0012);
+  zoomAt(e.clientX, e.clientY, factor);
+}, {passive:false});
+
+/* 规则行内输入：实时校验，不重绘抽屉（避免打断输入） */
+document.addEventListener('input', e => {
+  const inp = e.target instanceof Element ? e.target.closest('[data-rule-input]') : null;
+  if (!inp || !state.cfgEdit) return;
+  state.cfgEdit.value = inp.value;
+  const err = liveRuleError(state.cfgEdit);
+  state.cfgEdit.error = err;
+  const row = inp.closest('[data-rule-editing]');
+  const errEl = row && row.querySelector('[data-rule-err]');
+  if (errEl) errEl.textContent = err;
+  inp.classList.toggle('invalid', !!err);
+  inp.setAttribute('aria-invalid', err ? 'true' : 'false');
+});
+
+document.addEventListener('keydown', e => {
+  const inRuleInput = e.target instanceof Element && e.target.matches('[data-rule-input]');
+  if (inRuleInput) {
+    if (e.key === 'Enter') { e.preventDefault(); saveCfgEdit(); return; }
+    if (e.key === 'Escape') { e.preventDefault(); cancelCfgEdit(); return; }
+  }
+  if (e.key === 'Escape') {
+    if (state.drawer) { closeDrawer(); }
+    else if (state.highlightEntry) { clearHighlight(); }
+  }
+});
+
+let resizeTimer = null;
+window.addEventListener('resize', () => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => fitView(false), 140);
+});
+
+/* ============================================================
+   启动
+   ============================================================ */
+renderAll();
+applyTransform();
+fitView(false);
+</script>
+</body>
+</html>

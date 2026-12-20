@@ -1,0 +1,1373 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>调用图引导的 Git Diff 审查工具 — 详细设计与前端界面设计</title>
+<style>
+:root{
+  --paper:#F3F1EB; --surface:#FCFBF8; --surface-2:#F7F5EF; --ink:#1C2029; --ink-2:#3D4350;
+  --muted:#6C7280; --faint:#979CA6; --border:#DEDAD0; --border-strong:#C7C2B6;
+  --accent:#2557D6; --accent-deep:#1E45AE; --accent-soft:#EEF3FE; --accent-border:#B7C8F5;
+  --add:#1C7C54; --add-bg:#EEF7F2; --add-border:#B5DBC8;
+  --mod:#A8570A; --mod-bg:#FFF7E8; --mod-border:#EBD0A0;
+  --del:#B23A2F; --del-bg:#FCEFEC; --del-border:#EDBDB6;
+  --cycle:#5B4798; --cycle-bg:#F3F0FA; --cycle-border:#CEC4E7;
+  --sans:"Aptos","Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;
+  --mono:"Cascadia Code","JetBrains Mono","SFMono-Regular",Consolas,"Liberation Mono",monospace;
+  --serif:Georgia,"Times New Roman",serif;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--paper);color:var(--ink);font-family:var(--sans);font-size:15px;line-height:1.85;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+.progress{position:fixed;left:0;top:0;height:3px;width:0;background:var(--accent);z-index:100;transition:width .1s linear}
+a{color:var(--accent-deep);text-decoration-thickness:1px;text-underline-offset:3px}
+a:hover{color:var(--ink)}
+.shell{max-width:1390px;margin:0 auto;display:grid;grid-template-columns:236px minmax(0,880px);gap:64px;padding:0 36px;justify-content:center}
+/* ---------- TOC ---------- */
+.toc{position:sticky;top:0;height:100vh;overflow-y:auto;padding:38px 0 26px;display:flex;flex-direction:column}
+.toc-brand{display:flex;align-items:center;gap:9px;margin-bottom:6px}
+.toc-mark{width:26px;height:26px;border-radius:8px;background:var(--ink);display:grid;place-items:center;flex-shrink:0}
+.toc-brand strong{font-size:14.5px;font-weight:700;letter-spacing:.03em}
+.toc-brand em{font-style:normal;font-size:8.5px;letter-spacing:.12em;color:var(--muted);font-weight:650;display:block;line-height:1.2;margin-top:2px}
+.toc-sub{font-size:10px;letter-spacing:.12em;color:var(--faint);font-weight:650;margin:14px 0 2px;font-family:var(--mono)}
+.toc-list{list-style:none;margin:8px 0 0;padding:0;display:flex;flex-direction:column;gap:1px}
+.toc a{display:flex;gap:9px;align-items:baseline;text-decoration:none;color:var(--muted);border-left:2px solid transparent;padding:5px 0 5px 11px;font-size:12.4px;line-height:1.5;transition:color .14s,border-color .14s}
+.toc a .n{font-family:var(--mono);font-size:9.5px;color:var(--faint);flex-shrink:0;width:17px}
+.toc a:hover{color:var(--ink)}
+.toc a.active{color:var(--ink);font-weight:650;border-left-color:var(--accent)}
+.toc a.active .n{color:var(--accent-deep)}
+.toc-foot{margin-top:auto;padding-top:22px;font-size:10.5px;line-height:1.7;color:var(--muted)}
+.toc-foot b{display:block;color:var(--ink-2);font-weight:650;font-size:11px;margin-bottom:2px}
+/* ---------- Content ---------- */
+.content{padding:34px 0 100px;min-width:0}
+.hero{border-top:3px solid var(--ink);padding-top:26px;position:relative}
+.eyebrow{display:flex;align-items:center;gap:10px;font-family:var(--mono);font-size:10.5px;font-weight:650;letter-spacing:.12em;color:var(--muted)}
+.eyebrow::after{content:"";height:1px;flex:1;background:var(--border)}
+h1{font-size:48px;line-height:1.16;letter-spacing:-.04em;margin:20px 0 0;font-weight:750;color:var(--ink)}
+h1 .lite{font-weight:450;color:#5E6470}
+h1 .accent{color:var(--accent-deep)}
+.hero-sub{font-size:16.5px;line-height:1.82;color:var(--ink-2);max-width:730px;margin:22px 0 0}
+.hero-meta{display:grid;grid-template-columns:repeat(4,1fr);border-top:1px solid var(--border);border-bottom:1px solid var(--border);margin-top:28px}
+.hero-meta div{padding:12px 14px 13px 0;border-right:1px solid var(--border)}
+.hero-meta div:not(:first-child){padding-left:14px}
+.hero-meta div:last-child{border-right:none}
+.hero-meta span{display:block;font-size:10px;color:var(--muted);letter-spacing:.06em;margin-bottom:2px}
+.hero-meta b{font-size:12.3px;font-weight:650;color:var(--ink);line-height:1.5;display:block}
+.hero-cta{display:flex;align-items:center;gap:10px;margin-top:22px;flex-wrap:wrap}
+.btn{display:inline-flex;align-items:center;gap:7px;padding:9px 14px;border-radius:9px;font-size:12.5px;font-weight:650;text-decoration:none;line-height:1.3;border:1px solid var(--ink);transition:transform .14s,background .14s}
+.btn.primary{background:var(--ink);color:#fff}
+.btn.primary:hover{background:#2B303B;color:#fff;transform:translateY(-1px)}
+.btn.ghost{background:var(--surface);color:var(--ink);border-color:var(--border-strong)}
+.btn.ghost:hover{background:#fff;color:var(--ink);transform:translateY(-1px)}
+.hero-note{font-size:11px;color:var(--muted);margin-left:4px}
+/* sections */
+section{scroll-margin-top:18px;margin-top:70px;padding-top:16px;border-top:1px solid var(--border-strong)}
+.sec-head{display:flex;align-items:baseline;gap:13px;margin-bottom:4px}
+.sec-num{font-family:var(--serif);font-size:15px;font-style:italic;color:var(--accent-deep);font-weight:600;min-width:29px;letter-spacing:.01em}
+h2{font-size:28px;line-height:1.35;letter-spacing:-.028em;margin:0;font-weight:700;color:var(--ink)}
+h3{font-size:17.5px;line-height:1.5;letter-spacing:-.012em;margin:34px 0 9px;font-weight:700;color:var(--ink)}
+h4{font-size:13.2px;line-height:1.6;margin:20px 0 5px;font-weight:700;color:var(--ink)}
+p{margin:10px 0;color:var(--ink-2)}
+.lead{font-size:16px;line-height:1.85;color:var(--ink-2);margin:12px 0 18px}
+strong{color:var(--ink);font-weight:650}
+em{font-style:normal;color:var(--ink)}
+ul,ol{margin:9px 0 14px;padding-left:1.35em;color:var(--ink-2)}
+li{margin:4px 0;padding-left:2px}
+li::marker{color:var(--faint);font-family:var(--mono);font-size:.86em}
+code{font-family:var(--mono);font-size:.85em;background:#EAE7DF;border:1px solid #DEDAD0;border-radius:4px;padding:1px 4px;color:#2B303B;word-break:break-word;letter-spacing:-.01em}
+pre{margin:0;padding:14px 16px;overflow-x:auto;font-family:var(--mono);font-size:11.7px;line-height:1.74;color:#2D333E;tab-size:2}
+pre code{background:none;border:none;padding:0;font-size:inherit;word-break:normal;letter-spacing:-.01em}
+.code-card{border:1px solid var(--border);border-radius:12px;background:#F8F6F0;margin:16px 0 20px;overflow:hidden}
+.code-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:7px 14px;background:#EFECE4;border-bottom:1px solid var(--border);font-family:var(--mono);font-size:9.8px;font-weight:650;letter-spacing:.06em;color:var(--muted);text-transform:uppercase}
+.code-head span:last-child{font-weight:500;letter-spacing:.02em;text-transform:none;color:var(--faint)}
+.k{color:#7A3E9D}.s{color:#96501D}.c{color:#8B8E94;font-style:italic}.n{color:#1A6C8C}.t{color:#1E5B4A}
+/* callouts */
+.callout{display:flex;gap:13px;padding:13px 16px 13px 14px;border:1px solid var(--border);border-left:3px solid var(--accent);background:#FBFAF6;border-radius:0 10px 10px 0;margin:18px 0;font-size:13.4px;line-height:1.78;color:var(--ink-2)}
+.callout .c-tag{flex-shrink:0;min-width:48px;font-size:9.5px;font-weight:700;letter-spacing:.09em;color:var(--accent-deep);padding-top:3px;font-family:var(--mono)}
+.callout p{margin:0;font-size:inherit;line-height:inherit}
+.callout p + p{margin-top:6px}
+.callout.warn{border-left-color:#C3862C;background:#FCF8EF}
+.callout.warn .c-tag{color:#8A5A16}
+.callout.plain{border-left-color:#A5A9B2;background:#F8F7F3}
+.callout.plain .c-tag{color:var(--muted)}
+/* decisions */
+.decisions{border-top:1px solid var(--border);margin-top:16px}
+.decision{display:grid;grid-template-columns:40px 178px 1fr;gap:14px;padding:13px 0;border-bottom:1px solid var(--border);align-items:start}
+.decision .d-num{font-family:var(--mono);font-size:10px;color:var(--accent-deep);font-weight:650;padding-top:4px;letter-spacing:.02em}
+.decision h4{margin:0;font-size:13.2px;line-height:1.65}
+.decision p{margin:0;font-size:13px;line-height:1.78;color:var(--ink-2)}
+/* tables */
+.table-wrap{overflow-x:auto;margin:16px 0 20px;border:1px solid var(--border);border-radius:12px;background:var(--surface)}
+table{width:100%;border-collapse:collapse;font-size:12.6px;line-height:1.68;min-width:560px}
+th{text-align:left;font-size:10px;letter-spacing:.07em;color:var(--muted);font-weight:700;padding:9px 13px;background:#F2F0E9;border-bottom:1px solid var(--border);white-space:nowrap}
+td{padding:9px 13px;border-bottom:1px solid #EAE7DF;vertical-align:top;color:var(--ink-2)}
+tr:last-child td{border-bottom:none}
+td strong{font-weight:650;color:var(--ink)}
+td code{font-size:10.6px;padding:0 3px}
+td ul{margin:0;padding-left:1.15em}
+td li{margin:1px 0}
+table.compact{min-width:480px}
+/* generic two-col */
+.cols-2{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin:16px 0 20px}
+.cols-2>*{min-width:0}
+.card{border:1px solid var(--border);border-radius:12px;background:var(--surface);padding:15px 16px}
+.card h4{margin:0 0 7px;font-size:12.5px;display:flex;align-items:center;gap:7px}
+.card p{font-size:12.8px;line-height:1.78;margin:6px 0}
+.card ul{margin:4px 0 0;font-size:12.8px;line-height:1.75}
+.card .card-kicker{font-family:var(--mono);font-size:9.5px;letter-spacing:.07em;color:var(--muted);font-weight:650}
+/* tags */
+.tag{display:inline-flex;align-items:center;gap:3px;font-family:var(--mono);font-size:9.4px;font-weight:700;padding:2px 6px;border-radius:5px;border:1px solid;white-space:nowrap;line-height:1.45;letter-spacing:-.01em;vertical-align:1px}
+.tag.mod{color:#8B4A06;background:#FBEED4;border-color:#EBD0A0}
+.tag.add{color:#145C3E;background:#DFF2E7;border-color:#B5DBC8}
+.tag.del{color:#8E2B22;background:#F9DFDA;border-color:#EDBDB6}
+.tag.ctx{color:#565D69;background:#EFEDE6;border-color:#DAD5C9}
+.tag.cyc{color:var(--cycle);background:var(--cycle-bg);border-color:var(--cycle-border)}
+.tag.acc{color:var(--accent-deep);background:var(--accent-soft);border-color:var(--accent-border)}
+.tag.warn{color:#7C4B0B;background:#FCF3E1;border-color:#E4CC9D}
+/* figures */
+.figure{border:1px solid var(--border);border-radius:14px;background:var(--surface);overflow:hidden;margin:20px 0 22px}
+.figure-body{padding:18px 16px}
+.figure-cap{padding:11px 16px 13px;border-top:1px solid var(--border);background:#FAF8F3;font-size:11.8px;line-height:1.7;color:var(--muted)}
+.figure-cap b{color:var(--ink-2);font-weight:650}
+.fig-scroll{overflow-x:auto;max-width:100%;scrollbar-width:thin;scrollbar-color:var(--border-strong) transparent}
+.fig-scroll::-webkit-scrollbar{height:8px}
+.fig-scroll::-webkit-scrollbar-thumb{background:var(--border-strong);border-radius:4px}
+.fig-scroll::-webkit-scrollbar-track{background:transparent}
+.fig-hint{padding:7px 16px;background:#F7F5EF;border-top:1px dashed var(--border);font-size:10.5px;letter-spacing:.02em;color:var(--muted);text-align:center}
+.fig-hint[hidden]{display:none}
+/* pipeline */
+.pipe{display:grid;grid-template-columns:1fr 20px 1fr 20px 1fr 20px 1fr 20px 1fr;align-items:stretch;gap:0}
+.pipe-arrow{display:grid;place-items:center;color:var(--faint);font-family:var(--mono);font-size:13px}
+.pipe-step{border:1px solid var(--border);border-radius:10px;background:#FAF8F3;padding:10px 11px 11px;min-width:0}
+.pipe-step .ps-n{font-family:var(--mono);font-size:9px;color:var(--accent-deep);font-weight:700;letter-spacing:.05em}
+.pipe-step b{display:block;font-size:12.3px;line-height:1.5;margin:3px 0 3px;font-weight:650;color:var(--ink)}
+.pipe-step span{display:block;font-size:10.5px;line-height:1.55;color:var(--muted)}
+/* rule grid */
+.rule-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:16px 0 22px}
+.rule-card{border:1px solid var(--border);border-radius:12px;background:var(--surface);padding:13px 14px}
+.rule-card .r-num{font-family:var(--mono);font-size:9.5px;font-weight:700;letter-spacing:.07em;color:var(--accent-deep)}
+.rule-card h4{margin:4px 0 5px;font-size:12.8px}
+.rule-card p{font-size:12px;line-height:1.75;margin:0 0 9px;color:var(--ink-2)}
+.rule-card .formula{font-family:var(--mono);font-size:10px;line-height:1.65;background:#F4F2EB;border:1px solid #E8E4DA;border-radius:7px;padding:7px 8px;color:#3A404D;word-break:break-word}
+/* architecture */
+.arch{display:flex;flex-direction:column;gap:7px;margin:12px 0 18px}
+.arch-layer{display:grid;grid-template-columns:132px 1fr;gap:12px;align-items:center;border:1px solid var(--border);border-radius:11px;padding:11px 13px;background:var(--surface)}
+.arch-layer .al-name{font-size:11.5px;font-weight:700;line-height:1.45;color:var(--ink)}
+.arch-layer .al-name small{display:block;font-family:var(--mono);font-size:8.8px;font-weight:600;letter-spacing:.07em;color:var(--muted);margin-top:2px}
+.arch-layer .al-chips{display:flex;flex-wrap:wrap;gap:5px}
+.arch-layer .al-chips span{font-family:var(--mono);font-size:10.2px;background:#F4F2EB;border:1px solid #E5E1D7;border-radius:6px;padding:3px 7px;color:var(--ink-2);line-height:1.5}
+.arch-layer.view{background:#FBFAF6}
+.arch-layer.graph{background:#F8F7FB;border-color:#DDD8EA}
+.arch-layer.analysis{background:#F8F9F4;border-color:#D8E1D7}
+.arch-layer.base{background:#FAF8F3}
+.arch-down{display:flex;justify-content:center;color:var(--faint);font-family:var(--mono);font-size:11px;line-height:.8;margin:-4px 0}
+/* UI schematic */
+.uimap{border:1px solid var(--border);border-radius:13px;overflow:hidden;background:#F5F3ED;min-width:850px}
+.um-top{height:42px;display:flex;align-items:center;gap:8px;padding:0 12px;background:var(--surface);border-bottom:1px solid var(--border);font-size:11px;color:var(--muted)}
+.um-top b{color:var(--ink);font-size:11.5px}
+.um-top .um-pill{margin-left:auto;font-family:var(--mono);font-size:9px;border:1px solid var(--border);border-radius:5px;padding:2px 6px;background:var(--surface-2);white-space:nowrap}
+.um-body{display:flex;align-items:stretch;height:355px}
+.um-side{width:186px;flex-shrink:0;background:var(--surface-2);border-right:1px solid var(--border);padding:9px 8px 10px;display:flex;flex-direction:column;gap:6px;min-width:0}
+.um-side-head{display:flex;align-items:center;gap:6px;font-size:9px;color:var(--muted);letter-spacing:.06em;padding:0 1px}
+.um-tabs{display:flex;gap:4px}
+.um-tabs span{flex:1;text-align:center;font-size:9.3px;border:1px solid var(--border);border-radius:6px;padding:3px 0;background:var(--surface);color:var(--muted);white-space:nowrap}
+.um-tabs span.on{background:#fff;color:var(--ink);font-weight:650;box-shadow:0 1px 2px rgba(0,0,0,.06)}
+.um-row{border:1px solid var(--border);border-radius:6px;padding:6px 7px 5px;background:var(--surface);font-family:var(--mono);font-size:8.3px;color:var(--ink-2);line-height:1.5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex-shrink:0}
+.um-row.on{border-color:var(--accent-border);background:var(--accent-soft);color:var(--accent-deep)}
+.um-row i{display:block;height:3px;width:46%;border-radius:2px;background:#DDD8CC;margin-top:3px}
+.um-side-note{margin-top:auto;padding-top:7px;border-top:1px dashed var(--border);font-size:8.4px;line-height:1.6;color:var(--faint)}
+.um-stage{flex:1 1 auto;min-width:0;position:relative;background-color:#F4F2EC;background-image:radial-gradient(circle at 1px 1px,#D5D0C4 1px,transparent 1.3px);background-size:18px 18px;overflow:hidden}
+.um-svg{position:absolute;inset:0;width:100%;height:100%;display:block}
+.um-svg text{font-family:var(--sans)}
+.um-svg .n-owner{font-size:6.8px;fill:#787D89;letter-spacing:.01em}
+.um-svg .n-name{font-family:var(--mono);font-size:10px;fill:#1C2029}
+.um-svg .n-glyph{font-family:var(--mono);font-size:9.4px;font-weight:700}
+.um-svg .n-fold{font-size:8.2px;fill:#676D79}
+.um-svg .n-mini{font-size:6.8px;fill:#858A95}
+.um-svg .n-del{text-decoration:line-through;fill:#7E3B34}
+.um-svg .um-e{fill:none;stroke:#A9AFBA;stroke-width:1.4;stroke-linecap:round}
+.um-svg .um-e.hl{stroke:var(--accent);stroke-width:1.8;opacity:.9}
+.um-tool{position:absolute;left:10px;top:10px;z-index:2;display:flex;gap:5px;align-items:center;background:var(--surface);border:1px solid var(--border);border-radius:7px;padding:4px 7px;font-size:8.8px;color:var(--muted);box-shadow:0 1px 2px rgba(0,0,0,.05)}
+.um-legend{position:absolute;left:10px;bottom:10px;z-index:2;display:flex;align-items:center;gap:6px;background:var(--surface);border:1px solid var(--border);border-radius:7px;padding:4px 8px;font-size:8.6px;color:var(--muted);box-shadow:0 1px 2px rgba(0,0,0,.05);white-space:nowrap}
+.um-drawer{position:relative;flex:0 0 226px;margin:10px 10px 10px 6px;background:var(--surface);border:1px solid var(--border);border-radius:10px;box-shadow:0 8px 22px rgba(28,32,41,.10);padding:10px 11px;overflow:hidden}
+.um-drawer .ud-top{display:flex;gap:5px;align-items:center}
+.um-drawer .ud-bar{height:7px;border-radius:3px;background:#E8E4DA;flex:1}
+.um-drawer .ud-bar.amber{flex:0 0 40px;background:#FBEED4;border:1px solid #EBD0A0}
+.um-drawer .ud-title{font-family:var(--mono);font-size:15px;font-weight:650;margin:9px 0 2px;letter-spacing:-.03em}
+.um-drawer .ud-sub{font-family:var(--mono);font-size:8.4px;color:var(--muted);margin-bottom:8px}
+.um-drawer .ud-code{border:1px solid var(--border);border-radius:6px;overflow:hidden;font-family:var(--mono);font-size:7.9px;line-height:1.8}
+.um-drawer .ud-code span{display:block;padding:0 6px;white-space:pre;overflow:hidden;color:#59606D}
+.um-drawer .ud-code .a{background:#EAF5EF;color:#2D6A4F}
+.um-drawer .ud-code .d{background:#FBEDEA;color:#9B3E35}
+.um-drawer .ud-code .h{background:#F2EFE7;color:#7B7466}
+.um-drawer .ud-foot{position:absolute;left:11px;right:11px;bottom:10px;display:flex;justify-content:space-between;font-size:8.8px;color:var(--muted);border-top:1px solid var(--border);padding-top:8px}
+.um-pin{width:21px;height:21px;border-radius:50%;background:var(--ink);color:#fff;font-family:var(--mono);font-size:10px;font-weight:700;display:grid;place-items:center;box-shadow:0 2px 5px rgba(28,32,41,.22);line-height:1;flex-shrink:0}
+.um-pin.static{width:16px;height:16px;font-size:8.4px;box-shadow:none}
+.um-pin.flt{position:absolute;z-index:3}
+/* anatomy */
+.anatomy{display:grid;grid-template-columns:260px 1fr;gap:18px;align-items:center}
+.an-card{position:relative;border:1px solid #D9B578;background:#FFFAF0;border-radius:11px;padding:10px 12px 9px 15px;box-shadow:0 2px 6px rgba(28,32,41,.06);overflow:hidden}
+.an-card::before{content:"";position:absolute;left:0;top:12px;bottom:12px;width:3px;border-radius:0 3px 3px 0;background:#B8660D}
+.an-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.an-owner{font-size:10.2px;font-weight:600;color:var(--muted)}
+.an-name{font-family:var(--mono);font-size:14px;font-weight:650;letter-spacing:-.025em;margin:2px 0 3px}
+.an-bot{display:flex;justify-content:space-between;font-family:var(--mono);font-size:9.6px;color:var(--muted)}
+.an-bot .plus{color:var(--add)}.an-bot .minus{color:var(--del)}
+.an-notes{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:5px}
+.an-notes li{display:grid;grid-template-columns:20px 1fr;gap:7px;font-size:11.8px;line-height:1.65;color:var(--ink-2);margin:0;padding:0}
+.an-notes b{width:19px;height:19px;border-radius:50%;background:#EFECE4;border:1px solid var(--border);font-family:var(--mono);font-size:9.5px;display:grid;place-items:center;color:var(--ink-2);margin-top:2px}
+/* swatches */
+.swatches{display:grid;grid-template-columns:repeat(4,1fr);gap:9px;margin:14px 0 18px}
+.swatch{border:1px solid var(--border);border-radius:10px;background:var(--surface);padding:9px 10px 10px}
+.swatch .sw{height:22px;border-radius:6px;border:1px solid rgba(0,0,0,.08);margin-bottom:7px}
+.swatch b{display:block;font-family:var(--mono);font-size:9.8px;font-weight:650;color:var(--ink)}
+.swatch span{display:block;font-size:10.3px;color:var(--muted);line-height:1.5;margin-top:1px}
+/* list key-value */
+.kv{display:grid;grid-template-columns:150px 1fr;gap:0;border-top:1px solid var(--border);margin:14px 0 18px}
+.kv div{padding:8px 0;border-bottom:1px solid var(--border);font-size:12.8px;line-height:1.7}
+.kv div:nth-child(odd){color:var(--ink);font-weight:650}
+.kv div:nth-child(even){color:var(--ink-2)}
+/* footer */
+.doc-foot{margin-top:76px;padding-top:18px;border-top:1px solid var(--border-strong);display:flex;justify-content:space-between;gap:20px;font-size:11px;color:var(--muted);line-height:1.7;flex-wrap:wrap}
+/* responsive */
+@media (max-width:1120px){
+  .shell{grid-template-columns:200px minmax(0,1fr);gap:36px;padding:0 24px}
+  h1{font-size:40px}
+  .decision{grid-template-columns:36px 150px 1fr;gap:10px}
+}
+@media (max-width:860px){
+  .shell{display:block;padding:0 22px;max-width:760px}
+  .toc{position:static;height:auto;padding:22px 0 6px;border-bottom:1px solid var(--border)}
+  .toc-list{flex-direction:row;flex-wrap:wrap;gap:2px 4px}
+  .toc a{border-left:none;border:1px solid var(--border);border-radius:7px;padding:4px 8px;background:var(--surface);font-size:11px}
+  .toc a.active{border-color:var(--accent-border);background:var(--accent-soft)}
+  .toc-foot{display:none}
+  .content{padding-top:22px}
+  h1{font-size:35px}
+  .hero-meta{grid-template-columns:1fr 1fr}
+  .hero-meta div:nth-child(2){border-right:none}
+  .hero-meta div:nth-child(3),.hero-meta div:nth-child(4){border-top:1px solid var(--border)}
+  .hero-meta div:nth-child(3){padding-left:0}
+  .decision{grid-template-columns:32px 1fr;gap:3px 8px}
+  .decision p{grid-column:2}
+  .rule-grid,.cols-2{grid-template-columns:1fr}
+  .pipe{grid-template-columns:1fr;gap:6px}
+  .pipe-arrow{display:none}
+  .swatches{grid-template-columns:1fr 1fr}
+  .anatomy{grid-template-columns:1fr}
+  .fig-scroll{overflow-x:auto}
+  .arch-layer{grid-template-columns:1fr;gap:7px}
+}
+@media print{
+  .toc,.progress{display:none}
+  .shell{display:block;max-width:none;padding:0}
+  body{background:#fff;font-size:11pt}
+  section{break-inside:avoid}
+}
+</style>
+</head>
+<body>
+<div class="progress" id="progress"></div>
+
+<div class="shell">
+  <!-- ================= TOC ================= -->
+  <nav class="toc" aria-label="目录">
+    <div class="toc-brand">
+      <span class="toc-mark" aria-hidden="true">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none"><path d="M5 17.500L10.200 7.200L19 15.200" stroke="#FBF8F1" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><circle cx="5" cy="17.500" r="2.2" fill="#FBF8F1"/><circle cx="10.200" cy="7.200" r="2.2" fill="#FFC46B"/><circle cx="19" cy="15.200" r="2.2" fill="#FBF8F1"/></svg>
+      </span>
+      <span><strong>循迹</strong><em>DESIGN SPEC · v1.2</em></span>
+    </div>
+    <div class="toc-sub">CONTENTS</div>
+    <ul class="toc-list" id="toc-list">
+      <li><a href="#s0"><span class="n">00</span>十个关键设计决定</a></li>
+      <li><a href="#s1"><span class="n">01</span>目标、非目标与不变量</a></li>
+      <li><a href="#s2"><span class="n">02</span>图模型与状态语义</a></li>
+      <li><a href="#s3"><span class="n">03</span>系统架构与数据流</a></li>
+      <li><a href="#s4"><span class="n">04</span>数据契约</a></li>
+      <li><a href="#s5"><span class="n">05</span>核心算法</a></li>
+      <li><a href="#s6"><span class="n">06</span>排除配置规范</a></li>
+      <li><a href="#s7"><span class="n">07</span>前端信息架构与交互</a></li>
+      <li><a href="#s8"><span class="n">08</span>视觉系统</a></li>
+      <li><a href="#s9"><span class="n">09</span>规模、性能与可靠性</a></li>
+      <li><a href="#s10"><span class="n">10</span>实施计划与验收</a></li>
+    </ul>
+    <div class="toc-foot">
+      <b>配套交付物</b>
+      交互原型：<code>交互原型.html</code><br>
+      本文档：<code>设计方案.html</code><br><br>
+      阅读建议：先看原型建立直觉，再用第 05、06 节对齐实现。
+    </div>
+  </nav>
+
+  <!-- ================= CONTENT ================= -->
+  <main class="content">
+
+    <header class="hero">
+      <div class="eyebrow">DESIGN SPEC · v1.2 · 2026-12-19</div>
+      <h1>调用图引导的<br><span class="accent">Git Diff 审查工具</span></h1>
+      <p class="hero-sub">从「按文件逐行读改动」到「沿入口看完整影响」。以改动前后的调用图并集为底图，把 diff 作为叠加在方法节点上的信息层，让审查者先看清这次改动最终影响哪些入口链路，再下钻到方法级证据。</p>
+      <div class="hero-meta">
+        <div><span>工作名</span><b>循迹 / Callgraph Review</b></div>
+        <div><span>交付形态</span><b>本地 CLI + Web UI</b></div>
+        <div><span>语言</span><b>目标 Java · 实现 TS</b></div>
+        <div><span>硬约束</span><b>零 LLM · 确定性 · 可解释</b></div>
+      </div>
+      <div class="hero-cta">
+        <a class="btn primary" href="./交互原型.html">打开交互原型 <span aria-hidden="true">→</span></a>
+        <span class="hero-note">配套的 <code>交互原型.html</code> 是自包含可点击原型，使用固定示例仓库 <code>acme/checkout-api</code> 演示全部关键交互。</span>
+      </div>
+    </header>
+
+    <!-- ================= 00 ================= -->
+    <section id="s0">
+      <div class="sec-head"><span class="sec-num">00</span><h2>相较原构想的十个关键设计决定</h2></div>
+      <p class="lead">原构想的方向与范围是成立的。真正决定实现能否一致、界面是否可信的，是若干在原稿中仍可被不同人读成不同实现的地方。本版先把这些歧义钉死，再展开数据契约、算法与界面。</p>
+
+      <div class="decisions">
+        <div class="decision">
+          <span class="d-num">D01</span>
+          <h4>边取「节点集上的诱导子图」</h4>
+          <p>原稿「边集合 = 节点之间调用边的并集」与阶段二「正向只保留下游也是变更方法的边」在共享上下文节点上会打架：若未变更节点 D 同时是 C1 的下游、又是 C2 的上游，按后者 C1→D 应删，按前者应留。本版统一为：<strong>节点集 = 反向闭包 ∪ 变更集，边 = 完整并集图在该节点集上的诱导子图</strong>。不新增「仅下游」节点；D 不是仅下游节点，所以 C1→D 合法保留。</p>
+        </div>
+        <div class="decision">
+          <span class="d-num">D02</span>
+          <h4>「孤立」先于排除判定，且有可判定定义</h4>
+          <p>原稿把「无上级调用方」同时推向「入口」和「孤立」：一个没人调用、也不调用其他变更的修改方法，既满足入口定义又符合孤立描述。本版定义：变更方法在完整并集图中<strong>既无入边（含自环），也没有长度 ≥ 1 的路径通向另一个剩余变更方法</strong>时才是方法级孤立；非方法变更（package/import、静态常量、配置、类型声明等）始终进入孤立区。</p>
+        </div>
+        <div class="decision">
+          <span class="d-num">D03</span>
+          <h4>入口在无排除的图上判定</h4>
+          <p>排除只改变可见性，不改变「谁是入口」的事实。若某节点的上游全部被 <code>asUpstream</code> 隐藏，它是<strong>边界入口（filtered boundary）</strong>：节点上显示「N 个上游被排除」并允许临时展开，而不是被错误标成「无调用方 / 孤立」。</p>
+        </div>
+        <div class="decision">
+          <span class="d-num">D04</span>
+          <h4>区分真实调用环与并集叠加环</h4>
+          <p>base 有 A→B、head 有 B→A，并集会出现环，但任一快照都不递归。分别对 base、head、并集做 SCC：只有在 base 或 head 中存在的环才标为「调用环」；仅并集出现的环标为「跨快照叠加」，只提示结构事实，不暗示运行时死循环。</p>
+        </div>
+        <div class="decision">
+          <span class="d-num">D05</span>
+          <h4>边 delta 以「关系」为单位，不以调用点为单位</h4>
+          <p>head 只是给同一个 caller→callee 多了一处调用，仍是「原有边」，图上不标新增；调用位置变化但关系未变也不标注。图上只表达关系的增与删；更细的差异由方法级 diff 抽屉呈现，符合「不让图承担语义判断」的边界。</p>
+        </div>
+        <div class="decision">
+          <span class="d-num">D06</span>
+          <h4>置信度三档有严格语义，歧义不选「最可能」</h4>
+          <p><span class="tag add">EXTRACTED</span> 由语法与符号表唯一解析；<span class="tag mod">INFERRED</span> 由注册表、类型线索或惯例推出唯一候选；<span class="tag del">AMBIGUOUS</span> 输出全部候选边，共享同一 <code>siteId</code> 供界面聚合。完全无法解析的调用写入诊断，不造边、不静默猜。</p>
+        </div>
+        <div class="decision">
+          <span class="d-num">D07</span>
+          <h4>方法身份稳定，参数变化不算「删 + 增」</h4>
+          <p>逻辑身份用 <code>(path, ownerChain, name)</code>；只有重载冲突时才用参数数量与类型消歧。单个方法加参数仍是「修改」；重命名与跨文件移动不做模糊猜测，确定性显示为删除 + 新增（后续可在不引入概率的前提下加结构相似匹配作为候选提示）。</p>
+        </div>
+        <div class="decision">
+          <span class="d-num">D08</span>
+          <h4>两个排除开关作用于不同阶段</h4>
+          <p><code>asChanged</code> 在构图前过滤种子集合；<code>asUpstream</code> 只在反向闭包中挡住未变更的调用方，永不删除变更节点本身。临时展开是视图会话状态，不回写 <code>.review-graph.yml</code>；CI 读到的配置与本地默认一致。</p>
+        </div>
+        <div class="decision">
+          <span class="d-num">D09</span>
+          <h4>折的是入口组，不是语义节点</h4>
+          <p>默认 K = 2：变更 K 跳内的核心永远可见；近入口显示完整链路；远入口在首次汇入可见区域的位置聚合成「⋯ N 个上游入口」桶。桶可一键展开，全部展开后严格还原未折叠图；不做任何无提示的节点截断。</p>
+        </div>
+        <div class="decision">
+          <span class="d-num">D10</span>
+          <h4>画布是主舞台，清单是索引，抽屉是证据</h4>
+          <p>布局固定为「顶栏 + 左侧三页签导航 + 中部画布 + 右侧证据抽屉」。不给图叠加风险评分或 AI 结论；状态用颜色 + 字形 + 线型三重编码；布局由确定性分层算法给出，不用力导向，入口与共享节点的位置在重新渲染时保持稳定。</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= 01 ================= -->
+    <section id="s1">
+      <div class="sec-head"><span class="sec-num">01</span><h2>目标、非目标与不变量</h2></div>
+      <p class="lead">这个工具不替审查者做判断。它的价值只有一个：在打开任何一个 diff hunk 之前，让审查者用十几秒回答三个问题——改了什么、从哪些入口能到达、哪些调用关系的增删与不确定之处需要重点看。</p>
+
+      <div class="cols-2">
+        <div class="card">
+          <h4><span class="card-kicker">GOALS</span> 要做的事</h4>
+          <ul>
+            <li><strong>入口视角</strong>：从变更方法反向展开到没有上游调用方的入口，完整呈现每条受影响链路。</li>
+            <li><strong>并集底图</strong>：base 与 head 的节点、边取并集，叠加四态节点与三态边，让「删了什么」和「加了什么」停在同一个画面里。</li>
+            <li><strong>方法级证据</strong>：任意变更节点点击后给出 Before / After / Unified diff，并列出图内调用关系与边的增删、置信度。</li>
+            <li><strong>确定性可复现</strong>：相同输入得到字节级一致的 canonical JSON，可随 CI 缓存与归档。</li>
+            <li><strong>可配置排除</strong>：只通过仓库内 <code>.review-graph.yml</code> 做路径级排除，不内置任何语义规则。</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h4><span class="card-kicker">NON-GOALS</span> 明确不做的事</h4>
+          <ul>
+            <li><strong>LLM 审查判断</strong>：不生成风险评分、不写审查意见、不总结「这次改动看起来没问题」。</li>
+            <li><strong>正向到叶子展开</strong>：无变更的下游不进入节点集，只在孤立区内保留非方法变更的 diff。</li>
+            <li><strong>调用位置变化的图上叠层</strong>：调用点增加、移动或减少但关系不变时，图上不新增视觉编码。</li>
+            <li><strong>预设入口类型</strong>：不自动给 HTTP handler、CLI、定时任务等标签；唯一依据是「无上游调用方」。</li>
+            <li><strong>重命名/重构的智能识别</strong>：v1 不做跨文件移动或函数改名推测。</li>
+            <li><strong>多人协作与 PR 评论</strong>：不替代 GitHub/GitLab review，不做账号、持久化或团队看板。</li>
+          </ul>
+        </div>
+      </div>
+
+      <h3>六条不可违反的不变量</h3>
+      <div class="table-wrap">
+        <table class="compact">
+          <thead><tr><th style="width:62px">编号</th><th style="width:168px">不变量</th><th>可验证的承诺</th></tr></thead>
+          <tbody>
+            <tr><td><code>I1</code></td><td><strong>确定性</strong></td><td>输入（仓库快照、commit range、配置、工具与 grammar 版本）相同，则 canonical <code>AnalysisBundle</code> 逐字节一致；无时间戳、主机名、绝对路径或哈希表遍历顺序泄漏。</td></tr>
+            <tr><td><code>I2</code></td><td><strong>不做判断</strong></td><td>产物中不存在风险分、建议文案或 LLM 调用；界面文案只陈述事实与规则来源。</td></tr>
+            <tr><td><code>I3</code></td><td><strong>不静默猜测</strong></td><td>低置信边必须带 <code>confidence</code> 与证据；无法解析的调用必须进入 <code>diagnostics</code>，不得丢弃后假装分析完整。</td></tr>
+            <tr><td><code>I4</code></td><td><strong>不静默截断</strong></td><td>规模控制只能通过聚合（入口折叠、计数桶、边界条）实现；任何未显示的节点都必须能由某个显式控件展开。</td></tr>
+            <tr><td><code>I5</code></td><td><strong>排除只来自配置</strong></td><td>代码中不出现按目录名判断「这是测试所以排除」的分支；两个开关独立生效，规则命中要回显到界面。</td></tr>
+            <tr><td><code>I6</code></td><td><strong>只读仓库</strong></td><td>分析通过临时目录中的快照完成，不修改工作区、索引、分支或配置；清理失败不影响结果。</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout">
+        <span class="c-tag">信任来源</span>
+        <div>
+          <p>审查者信任的不是模型，而是可核对的规则：入口按「无调用方」定义，节点状态来自快照差异，边状态来自关系增删，置信度来自可解释的解析策略。界面上的每一条「被排除」「推断」都能追溯到一个配置模式或一条解析证据。</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= 02 ================= -->
+    <section id="s2">
+      <div class="sec-head"><span class="sec-num">02</span><h2>图模型与状态语义</h2></div>
+      <p class="lead">整份设计建立在一个很小的形式模型上：两张单快照方法调用图、一张完整并集图、一组按规则裁出的节点与诱导边。所有状态都从「节点在 base / head 中是否存在、是否有 diff」和「边在 base / head 中是否存在」直接导出。</p>
+
+      <div code-card class="code-card">
+        <div class="code-head"><span>模型记号</span><span>Notation</span></div>
+        <pre><code>G_B = (M_B, E_B)                       base 快照的方法级调用图
+G_H = (M_H, E_H)                       head 快照的方法级调用图
+U   = (V_U, E_U)                       完整并集图：方法节点取并集，边取并集并记录证据
+C                                      asChanged 过滤后剩余的变更方法集合
+C_main ⊆ C,  C_iso = C \ C_main        图内变更 vs. 孤立方法变更
+R = { v ∈ V_U | 存在 c ∈ C_main，使 v →* c }     反向闭包（含路径长度 0）
+V₀ = C_main ∪ { v ∈ R \ C_main | v 不匹配 asUpstream }
+E₀ = { (u,v) ∈ E_U | u,v ∈ V₀ }        诱导子图
+roots(V₀, E₀)                          E₀ 中入度为 0 的节点：自然入口或边界入口</code></pre>
+      </div>
+
+      <div class="rule-grid">
+        <div class="rule-card">
+          <span class="r-num">RULE 01</span>
+          <h4>变更集 C 是唯一的种子</h4>
+          <p>图的生长从变更方法出发。只有反向可达的上游与「自身也是变更」的下游有权成为节点。</p>
+          <div class="formula">V = 反向闭包(C_main) ∪ C_main<br>下游仅当 ∈ C 时进入</div>
+        </div>
+        <div class="rule-card">
+          <span class="r-num">RULE 02</span>
+          <h4>边不单独挑选，只做诱导</h4>
+          <p>只要两端都在节点集内，并集图里的每一条边都保留，包括上下文之间的交叉边与环中的回边。</p>
+          <div class="formula">E = { (u,v) ∈ E_U | u,v ∈ V }<br>不存在「只为画图保留的边」</div>
+        </div>
+        <div class="rule-card">
+          <span class="r-num">RULE 03</span>
+          <h4>共享节点只画一次</h4>
+          <p>同一方法节点被多条入口链路经过时只保留一个图节点，多条入边自然汇合；入口分组是「可达关系」，不是复制节点。</p>
+          <div class="formula">node_id 唯一；入边 = 所有可见上游<br>折叠按「独占子图」处理</div>
+        </div>
+      </div>
+
+      <h3>节点四态与边三态</h3>
+      <p>状态由数据直接计算，界面不得引入第四种未被定义的语义。颜色只承担第一层提示，字形、边框样式与图例共同完成编码，保证色觉差异下仍可区分。</p>
+      <div class="cols-2">
+        <div>
+          <div class="table-wrap" style="margin-top:8px">
+            <table class="compact">
+              <thead><tr><th style="width:92px">节点状态</th><th>判定</th><th>图上编码</th></tr></thead>
+              <tbody>
+                <tr><td><span class="tag del">− 删除</span></td><td>仅 base 中匹配到</td><td>红色、虚边框、方法名贯穿线、左侧红条</td></tr>
+                <tr><td><span class="tag add">+ 新增</span></td><td>仅 head 中匹配到</td><td>绿色、实边框、左侧绿条</td></tr>
+                <tr><td><span class="tag mod">~ 修改</span></td><td>两侧都有，且 diff hunk 命中方法范围</td><td>琥珀色、左侧琥珀条、显示 +/− 行数</td></tr>
+                <tr><td><span class="tag ctx">· 上下文</span></td><td>两侧都有且无 diff</td><td>中性纸灰、无状态条，只提供链路背景</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div>
+          <div class="table-wrap" style="margin-top:8px">
+            <table class="compact">
+              <thead><tr><th style="width:82px">边状态</th><th>判定</th><th>图上编码</th></tr></thead>
+              <tbody>
+                <tr><td>原有</td><td>base 与 head 都存在该 caller→callee 关系</td><td>中性实线、细线宽</td></tr>
+                <tr><td><span class="tag add">新增</span></td><td>仅 head 中存在</td><td>绿色实线；推断边改为点线并带标签</td></tr>
+                <tr><td><span class="tag del">删除</span></td><td>仅 base 中存在</td><td>红色长虚线，箭头留在被调用方一侧</td></tr>
+                <tr><td>置信度</td><td colspan="2">附加编码而非替代状态：<code>INFERRED</code> 点线「≈」，<code>AMBIGUOUS</code> 点划线 + 候选数徽标，全部候选共享 <code>siteId</code>。</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div class="callout warn">
+        <span class="c-tag">语义边界</span>
+        <div>
+          <p><strong>调用位置变化但关系未变</strong>不在图上编码。head 在另一个分支新增了对同一 callee 的调用、把调用从 A 文件挪到 B 文件，或减少了重复调用点，边状态仍是「原有」；数据里保留 <code>siteChanged</code> 供扩展，但 v1 的图与图例都不展示它。审查者若关心，打开该方法的 Unified diff 即可看到具体位置。</p>
+        </div>
+      </div>
+
+      <h3>调用环：区分「真实存在」与「并集叠加」</h3>
+      <p>反向遍历必然遇到环。遍历算法用已访问集合终止，不会无限展开；可视化则在 SCC 层面做第二层判断：</p>
+      <ul>
+        <li>对 <code>G_B</code>、<code>G_H</code> 与 <code>U</code> 分别运行 Tarjan，得到每个方法所属的 SCC。</li>
+        <li>若一个环（大小 &gt; 1 的 SCC 或自环）在 <code>G_B</code> 或 <code>G_H</code> 中已存在，标为 <code>cycle: { inBase, inHead, unionOnly: false }</code>，界面显示「↻ 调用环 · N 个方法」。</li>
+        <li>若一个环只在并集中成立，标为 <code>unionOnly: true</code>，环形标签为「跨快照叠加环（非任一快照中的递归）」，不占用紫色「调用环」强调色。</li>
+        <li>环中的边保留各自的新增/删除/原有状态色；<code>↻</code> 是附加徽标，不覆盖状态。</li>
+      </ul>
+      <p>若某变更所在 SCC 没有任何来自 SCC 外的入边，它不是自然意义上有「零入度节点」的链路，而是一个<strong>无外部入口的调用环</strong>。此时将整个根 SCC 视为一个虚拟入口组参与入口分组与折叠计数，绝不把环内任意一个节点武断地当作「入口」。</p>
+    </section>
+
+    <!-- ================= 03 ================= -->
+    <section id="s3">
+      <div class="sec-head"><span class="sec-num">03</span><h2>系统架构与数据流</h2></div>
+      <p class="lead">系统是「一次分析、多种视图」的本地工具：分析核心把仓库快照变成版本化 JSON；视图构建器把 JSON、配置与会话态折叠成可渲染的 <code>ViewModel</code>；Web UI 只负责呈现与交互。确定性计算与视觉状态彻底分离，使 CI 复用、缓存与界面调试都更简单。</p>
+
+      <div class="figure">
+        <div class="figure-body">
+          <div class="pipe">
+            <div class="pipe-step"><span class="ps-n">01 · RANGE</span><b>解析 commit range</b><span>merge-base、tree 快照、变更文件清单</span></div>
+            <div class="pipe-arrow">→</div>
+            <div class="pipe-step"><span class="ps-n">02 · PARSE</span><b>双快照解析</b><span>tree-sitter 切分方法、diff 映射、变更集合</span></div>
+            <div class="pipe-arrow">→</div>
+            <div class="pipe-step"><span class="ps-n">03 · GRAPH</span><b>双调用图 + 并集</b><span>解析调用、置信度、状态、SCC 与折点</span></div>
+            <div class="pipe-arrow">→</div>
+            <div class="pipe-step"><span class="ps-n">04 · VIEW</span><b>视图构建</b><span>排除、闭包、入口组、折叠桶、边界条</span></div>
+            <div class="pipe-arrow">→</div>
+            <div class="pipe-step"><span class="ps-n">05 · UI</span><b>渲染与交互</b><span>画布、索引侧栏、证据抽屉、路径高亮</span></div>
+          </div>
+        </div>
+        <div class="figure-cap"><b>图 1 · 从 commit range 到审查视图。</b> 步骤 01–03 只在分析阶段发生一次，结果进入内容寻址缓存；步骤 04 是纯函数，随配置与临时展开在内存中毫秒级重算；步骤 05 不触发重新解析。</div>
+      </div>
+
+      <h3>分层与模块职责</h3>
+      <div class="arch">
+        <div class="arch-layer view">
+          <div class="al-name">视图层<small>WEB UI</small></div>
+          <div class="al-chips"><span>GraphCanvas（SVG 边 + DOM 节点）</span><span>Sidebar：变更 / 入口 / 孤立</span><span>DiffDrawer</span><span>ConfigDrawer</span><span>HighlightBar / Legend</span><span>URL 会话态</span></div>
+        </div>
+        <div class="arch-down">▼</div>
+        <div class="arch-layer graph">
+          <div class="al-name">视图构建层<small>VIEW BUILDER</small></div>
+          <div class="al-chips"><span>exclusion filter</span><span>reverse closure</span><span>isolation</span><span>entry grouping</span><span>fold buckets</span><span>boundary chips</span><span>layout input</span></div>
+        </div>
+        <div class="arch-down">▼</div>
+        <div class="arch-layer analysis">
+          <div class="al-name">分析核心<small>ANALYSIS CORE</small></div>
+          <div class="al-chips"><span>UnionGraphBuilder</span><span>MethodMatcher</span><span>CallResolver</span><span>CallGraphBuilder ×2</span><span>DiffMapper</span><span>SccAnalyzer</span></div>
+        </div>
+        <div class="arch-down">▼</div>
+        <div class="arch-layer base">
+          <div class="al-name">基础层<small>FOUNDATION</small></div>
+          <div class="al-chips"><span>GitAdapter（worktree 快照）</span><span>LanguageAdapter（tree-sitter，版本钉死）</span><span>LineDiff</span><span>Config + Glob</span><span>Content-addressed cache</span><span>Canonical JSON</span></div>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th style="width:118px">模块</th><th>输入 → 输出</th><th>关键约束</th></tr></thead>
+          <tbody>
+            <tr><td><strong>GitAdapter</strong></td><td>repo、range → 解析后的 base/head commit、临时快照目录、变更文件与 hunk 列表</td><td>只读；不改工作区与索引；对浅克隆缺少 merge-base 给出可操作错误。</td></tr>
+            <tr><td><strong>LanguageAdapter</strong></td><td>快照文件 → 方法定义表、调用点表、非方法符号、解析诊断</td><td>接口按语言隔离；v1 仅 Java（tree-sitter-java），grammar 版本写入缓存键与 bundle。</td></tr>
+            <tr><td><strong>DiffMapper</strong></td><td>git diff hunk + 方法范围 → 方法级变更、非方法变更片段</td><td>hunk 行与 base/head 方法区间求交；同一 hunk 可同时命中多个方法与顶层片段。</td></tr>
+            <tr><td><strong>CallResolver</strong></td><td>调用点 + 导入/作用域/类层次符号表 → 候选目标与置信度</td><td>只在规则确定时给 <code>EXTRACTED</code>；多候选按 <code>siteId</code> 成组；不猜。</td></tr>
+            <tr><td><strong>UnionGraphBuilder</strong></td><td>双快照节点/边表 → 完整并集图 U、节点/边状态、环证据</td><td>无随机、无并发顺序依赖；输出前按稳定键排序。</td></tr>
+            <tr><td><strong>ViewBuilder</strong></td><td>bundle + 生效配置 + 会话展开集合 → ViewModel</td><td>纯函数、可缓存；同一输入产生同一视图；不读取时钟或随机源。</td></tr>
+            <tr><td><strong>Layout 服务</strong></td><td>ViewModel 的可见节点/边 + 入口分组 → 确定性坐标</td><td>ELK layered（左→右）；排序键固定；同构输入布局一致；Worker 内执行。</td></tr>
+            <tr><td><strong>Web UI</strong></td><td>ViewModel → 画布、索引、抽屉</td><td>不重新计算图语义；只做展示态、选中态、抽屉开关与本地滚动。</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>建议技术选型（非强制，但需保持确定性）</h3>
+      <div class="kv">
+        <div>实现语言与运行时</div><div>Node.js 22 + TypeScript；核心包不依赖 DOM，可独立在 CI 中运行。工具自身是实验性实现，与被分析语言解耦：实现用 TS，目标语言是 Java。</div>
+        <div>目标语言（v1）</div><div>Java 源码（<code>.java</code>），示例按 Maven / Gradle 常见布局 <code>src/main/java</code>、<code>src/test/java</code> 组织；分析与构建系统无关，不要求仓库能编译。</div>
+        <div>解析</div><div><code>tree-sitter</code> + 钉死版本的 <code>tree-sitter-java</code>；不调用 javac，也不用会随环境漂移的编辑器内置解析器。</div>
+        <div>Diff</div><div><code>git diff -U0 --no-color --find-renames</code> 负责变更行与方法映射；方法内 Before/After 统一渲染基于两侧快照做行级 diff（Myers），再对配对行做 token 级行内差异（见 5.7），不直接拼接 git patch 文本。</div>
+        <div>视图</div><div>React + Vite + TypeScript；SCC 凝聚后的确定性分层布局用 ELK.js 在 Web Worker 中计算；≤ 400 节点时 DOM 节点 + SVG 边即可保持可访问性与可测试性。</div>
+        <div>测试</div><div>Vitest（核心属性测试 + golden JSON）；Playwright（交互回归、可访问性 smoke、截图基线）。</div>
+      </div>
+
+      <h3>目标语言适配：Java（v1）</h3>
+      <p>工具<strong>用 TypeScript 实现</strong>，<strong>被审查的目标代码是 Java</strong>，两者通过 <code>LanguageAdapter</code> 隔离：只有它接触 Java 语法，图模型、置信度语义、数据契约、排除规范与界面都只消费语言无关的结构。v1 不运行 Maven / Gradle、不编译、不读取 classpath 与第三方字节码，只用 tree-sitter-java 解析仓库内 <code>.java</code> 快照——这让结果保持输入封闭，也把边界说清：<strong>仓库内源码可见，仓库外一律不猜</strong>。</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th style="width:132px">主题</th><th>Java v1 规则</th><th style="width:236px">不进图 / 诊断</th></tr></thead>
+          <tbody>
+            <tr><td><strong>方法节点</strong></td><td>类、接口、枚举、record、匿名类与局部类中<strong>有方法体的具名可调用体</strong>：实例方法、静态方法、接口 <code>default</code> / <code>static</code> 方法、显式声明的构造器、record 的紧凑构造器。lambda 与方法引用不单独成节点，其体内的调用归到最内层具名方法。</td><td>抽象方法、接口抽象方法、注解类型元素只有签名没有方法体，不建节点，仅进入签名表供派发与重载消歧；字段初始化器与初始化块中的调用记 <code>call-site-outside-method</code> 诊断。</td></tr>
+            <tr><td><strong>ownerChain 与逻辑键</strong></td><td>嵌套类用源码声明链 <code>Outer.Inner</code>；匿名类按源码出现顺序编号为 <code>Outer$1</code>；枚举常量类体为 <code>EnumType.CONSTANT</code>。键仍为 <code>path#ownerChain.name[#overloadN]</code>，构造器统一记作 <code>&lt;init&gt;</code>。</td><td>不把参数列表放进身份：给方法加参数、改返回类型、改修饰符仍是「修改」。</td></tr>
+            <tr><td><strong>重载与签名</strong></td><td>同类同名多方法时：参数个数 → 规范化参数类型序列（简单名经 import 归一为全限定名、去掉注解与参数名、可变参数归一为 <code>T[]</code>）→ 仍未配对的按 <code>startByte</code> 稳定排序并标新增 / 删除。单侧重载只有一个时直接视为修改。</td><td>泛型按源码字面量比较、不做类型推断；仅注解或仅 <code>throws</code> 子句变化仍算修改；默认构造器不虚构节点。</td></tr>
+            <tr><td><strong>调用解析</strong></td><td>先建包 / 类型 / 成员索引与 import、静态导入、同包可见表，再按<strong>编译期接收者类型</strong>解析：同类与继承链、显式声明类型（字段 / 局部变量 / 形参 / 返回值）、<code>this</code> / <code>super</code>、<code>new T()</code>、静态成员调用、接口 <code>default</code> 方法、方法引用 <code>T::m</code>。候选恰 1 个为 <code>EXTRACTED</code>；按声明类型与仓库内闭合的实现者集合得到多个候选时全部保留并共享 <code>siteId</code>（<code>AMBIGUOUS</code>）；注册表 / 枚举 <code>switch</code> / 工厂映射能穷举出唯一实现时 <code>INFERRED</code>。</td><td>JDK 与依赖库调用不在仓库内，不建边、不记诊断；反射（<code>Class.forName</code>、<code>Method.invoke</code>、动态代理、<code>ServiceLoader</code>）、无法推出类型的 <code>var</code>、缺少源码的跨模块调用记 <code>unresolvedCallSites</code> 诊断。</td></tr>
+            <tr><td><strong>非方法变更</strong></td><td><code>package</code> / <code>import</code>（含 <code>import static</code>）、静态常量与字段初始化、类 / record / interface / enum 声明本身的签名变化（含 <code>extends</code> / <code>implements</code>、record 组件、枚举常量列表）、类级注解、<code>module-info.java</code> 与 <code>package-info.java</code>。它们始终属于孤立区，不参与方法链路。</td><td>类头层次变化在诊断中以 <code>hierarchy-changed</code> 记录——它可能改变调用解析结果，但不虚构方法节点。</td></tr>
+            <tr><td><strong>不覆盖的范围</strong></td><td>不执行构建与注解处理器，不读 <code>.class</code>；Lombok 等生成的 getter / setter / builder 在源码中不存在，因此不是节点，调用它们时按「无仓库内目标」处理。</td><td>生成代码或混合语言仓库建议在 <code>.review-graph.yml</code> 中用模式排除；非 Java 文件按 <code>unsupported-language</code> 记为未解析文件变更。</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>CLI 与 API 边界</h3>
+      <div class="code-card">
+        <div class="code-head"><span>命令行草图</span><span>CLI</span></div>
+        <pre><code><span class="c"># 分析并落盘 canonical bundle（CI 可缓存、可归档）</span>
+rgraph analyze --repo . --range main...HEAD --config .review-graph.yml --out .review-graph/bundle.json
+
+<span class="c"># 启动本地视图，默认读取同一份 bundle；不联网、不调用 LLM</span>
+rgraph serve --bundle .review-graph/bundle.json --port 4173
+
+<span class="c"># 面向视图的纯查询（供 UI 在配置草稿或临时展开时调用，不触发重新解析）</span>
+POST /api/view   { exclude, expandedEntryIds, revealedCallerIds, revealedChangeIds }
+GET  /api/bundle { meta, stats, diagnostics, changes }
+GET  /api/source?nodeId=&lt;id&gt;&amp;side=head   # 只读方法源码：上下文节点，按快照读取并校验 fileHash</code></pre>
+      </div>
+      <p><code>main...HEAD</code> 采用三点语义（以 merge-base 为 base），适合 PR 审查；<code>A..B</code> 两点语义保留给直接比较。range 解析结果写入 <code>meta.base</code> / <code>meta.head</code>，同一 range 重复运行得到同一对 commit。</p>
+      <p><strong>源码按需读取。</strong> <code>/api/source</code> 从缓存的快照 worktree 中按 <code>SnapshotMethod</code> 的字节范围读取方法文本并校验 <code>fileHash</code>，不读当前工作区，也不触发重新解析。变更节点的证据来自 bundle 内已生成的 diff；<code>context</code> 节点没有 diff，但同样需要读代码才能理清调用逻辑，因此上下文抽屉按需取这份只读源码（两侧内容一致，返回 <code>identicalInBase: true</code>）。</p>
+    </section>
+
+    <!-- ================= 04 ================= -->
+    <section id="s4">
+      <div class="sec-head"><span class="sec-num">04</span><h2>数据契约</h2></div>
+      <p class="lead">分析产物是一个版本化的 <code>AnalysisBundle</code>，视图构建器的输出是派生的 <code>ViewModel</code>。两者都使用 canonical JSON 序列化：对象键按固定 schema 顺序，数组按本契约定义的稳定键排序，路径全部为 POSIX 相对路径。</p>
+
+      <div class="code-card">
+        <div class="code-head"><span>AnalysisBundle · schemaVersion 1（节选）</span><span>TypeScript</span></div>
+        <pre><code><span class="k">type</span> <span class="t">Confidence</span> = <span class="s">'EXTRACTED'</span> | <span class="s">'INFERRED'</span> | <span class="s">'AMBIGUOUS'</span>;
+<span class="k">type</span> <span class="t">NodeState</span> = <span class="s">'deleted'</span> | <span class="s">'added'</span> | <span class="s">'modified'</span> | <span class="s">'context'</span>;
+<span class="k">type</span> <span class="t">EdgeState</span> = <span class="s">'existing'</span> | <span class="s">'added'</span> | <span class="s">'removed'</span>;
+
+<span class="k">interface</span> <span class="t">AnalysisBundle</span> {
+  schemaVersion: <span class="n">1</span>;
+  meta: {
+    repo: <span class="t">string</span>; base: <span class="t">string</span>; head: <span class="t">string</span>;        <span class="c">// 解析后的 commit OID</span>
+    toolVersion: <span class="t">string</span>; grammarVersions: Record&lt;<span class="t">string</span>, <span class="t">string</span>&gt;;
+    configHash: <span class="t">string</span>; inputHash: <span class="t">string</span>;              <span class="c">// 内容寻址缓存键</span>
+  };
+  changes: <span class="t">ChangeObject</span>[];          <span class="c">// 原始识别的全部变更，含被 asChanged 排除者</span>
+  nodes: <span class="t">MethodNode</span>[];              <span class="c">// 完整并集图 V_U</span>
+  edges: <span class="t">CallEdge</span>[];                <span class="c">// 完整并集图 E_U</span>
+  diagnostics: <span class="t">Diagnostic</span>[];        <span class="c">// 解析失败、未解析调用点、浅克隆提示等</span>
+}
+
+<span class="k">interface</span> <span class="t">MethodNode</span> {
+  id: <span class="t">string</span>; key: <span class="t">string</span>;             <span class="c">// key = path#ownerChain.name[#overload]</span>
+  state: <span class="t">NodeState</span>;
+  base?: <span class="t">SnapshotMethod</span>; head?: <span class="t">SnapshotMethod</span>;
+  display: <span class="t">string</span>; signature: <span class="t">string</span>;
+}
+<span class="k">interface</span> <span class="t">SnapshotMethod</span> {
+  path: <span class="t">string</span>; ownerChain: <span class="t">string</span>[]; name: <span class="t">string</span>;
+  startByte: <span class="t">number</span>; endByte: <span class="t">number</span>; startLine: <span class="t">number</span>; endLine: <span class="t">number</span>;
+  signature: <span class="t">string</span>; fileHash: <span class="t">string</span>;
+}
+<span class="k">interface</span> <span class="t">CallEdge</span> {
+  id: <span class="t">string</span>; from: <span class="t">string</span>; to: <span class="t">string</span>;
+  state: <span class="t">EdgeState</span>; confidence: <span class="t">Confidence</span>;
+  cycle: { inBase: <span class="t">boolean</span>; inHead: <span class="t">boolean</span>; unionOnly: <span class="t">boolean</span> };
+  siteChanged: <span class="t">boolean</span>;             <span class="c">// 仅存档；v1 界面不展示</span>
+  evidence: <span class="t">CallEvidence</span>[];          <span class="c">// 每个快照的调用点与依据</span>
+}
+<span class="k">interface</span> <span class="t">CallEvidence</span> {
+  snapshot: <span class="s">'base'</span> | <span class="s">'head'</span>; siteId: <span class="t">string</span>;
+  path: <span class="t">string</span>; startLine: <span class="t">number</span>; startCol: <span class="t">number</span>;
+  confidence: <span class="t">Confidence</span>; strategy: <span class="t">string</span>;   <span class="c">// 'same-class' | 'this-member' | 'inheritance' | 'interface-dispatch' | 'registry' ...</span>
+}
+<span class="k">type</span> <span class="t">InlineSpan</span> = { kind: <span class="s">'eq'</span> | <span class="s">'del'</span> | <span class="s">'ins'</span>; text: <span class="t">string</span> };
+<span class="k">interface</span> <span class="t">DiffLine</span> {               <span class="c">// Before / After 的完整方法行</span>
+  n: <span class="t">number</span>; code: <span class="t">string</span>; k: <span class="s">'ctx'</span> | <span class="s">'add'</span> | <span class="s">'del'</span>;
+  spans: <span class="t">InlineSpan</span>[] | <span class="k">null</span>;     <span class="c">// 行内片段；未配对 / 无实际片段时为 null</span>
+}
+<span class="k">interface</span> <span class="t">UnifiedLine</span> {
+  t: <span class="s">'ctx'</span> | <span class="s">'add'</span> | <span class="s">'del'</span> | <span class="s">'hunk'</span>; oldN?: <span class="t">number</span>; newN?: <span class="t">number</span>;
+  code: <span class="t">string</span>; spans: <span class="t">InlineSpan</span>[] | <span class="k">null</span>;
+}
+<span class="k">interface</span> <span class="t">ChangeObject</span> {
+  id: <span class="t">string</span>; kind: <span class="s">'method'</span> | <span class="s">'nonmethod'</span>; nodeId?: <span class="t">string</span>;
+  status: <span class="s">'added'</span> | <span class="s">'modified'</span> | <span class="s">'deleted'</span>; label: <span class="t">string</span>;
+  path: <span class="t">string</span>; oldPath?: <span class="t">string</span>; lineRange: [<span class="t">number</span>, <span class="t">number</span>];
+  stats: { add: <span class="t">number</span>; del: <span class="t">number</span> };   <span class="c">// 行级口径，来自 git numstat，不因行内片段改变</span>
+  diff: { before: <span class="t">DiffLine</span>[]; after: <span class="t">DiffLine</span>[]; unified: <span class="t">UnifiedLine</span>[] };
+}
+<span class="k">interface</span> <span class="t">MethodSource</span> {            <span class="c">// GET /api/source · 上下文节点的只读源码，不进入 ViewModel</span>
+  nodeId: <span class="t">string</span>; side: <span class="s">'head'</span>; path: <span class="t">string</span>;
+  startLine: <span class="t">number</span>; endLine: <span class="t">number</span>; fileHash: <span class="t">string</span>;
+  text: <span class="t">string</span>; identicalInBase: <span class="t">boolean</span>;  <span class="c">// context 节点恒为 true</span>
+}</code></pre>
+      </div>
+
+      <h3>ViewModel：界面唯一读取的对象</h3>
+      <p><code>ViewModel</code> 不在分析缓存里持久化，而是由 <code>ViewBuilder(bundle, config, session)</code> 生成。它把「哪些节点/边可见」「哪些入口被折叠成计数桶」「哪些上游被排除」「哪些变更对象被临时显示」全部算完，前端不再重复任何图语义。</p>
+      <div class="code-card">
+        <div class="code-head"><span>ViewModel（节选）</span><span>Derived</span></div>
+        <pre><code><span class="k">interface</span> <span class="t">ViewModel</span> {
+  effective: {
+    asUpstream: <span class="t">boolean</span>; asChanged: <span class="t">boolean</span>;
+    expandedEntryIds: <span class="t">string</span>[]; revealedCallerIds: <span class="t">string</span>[];
+    revealedChangeIds: <span class="t">string</span>[];
+  };
+  nodes: <span class="t">ViewModelNode</span>[];          <span class="c">// 含状态、入口/汇合/环标签、是否边界节点</span>
+  edges: <span class="t">ViewModelEdge</span>[];          <span class="c">// 含状态、置信度、是否成环、是否临时展开边</span>
+  entries: <span class="t">EntryGroup</span>[];            <span class="c">// { id, rootNodeId, state: 'expanded'|'folded'|'hidden', reachesChanges }</span>
+  foldBuckets: { targetNodeId: <span class="t">string</span>; entryIds: <span class="t">string</span>[] }[];
+  boundary: { nodeId: <span class="t">string</span>; hiddenCallerIds: <span class="t">string</span>[] }[];
+  isolated: <span class="t">ChangeObject</span>[];         <span class="c">// 孤立方法变更 + 非方法变更（含临时显示的排除项）</span>
+  excluded: { changes: <span class="t">number</span>; callers: <span class="t">number</span>; patterns: <span class="t">string</span>[] };
+  stats: { nodes: <span class="t">number</span>; edges: <span class="t">number</span>; add: <span class="t">number</span>; del: <span class="t">number</span> };
+}</code></pre>
+      </div>
+      <div class="callout">
+        <span class="c-tag">为什么分开</span>
+        <div>
+          <p>分析阶段不知道用户会不会临时展开测试、会不会切换排除规则。把「图语义」放进 bundle、把「显示哪些」放进 ViewModel，可以让同一次分析同时服务 CLI、CI 报告与 UI 的多种会话状态，也让「展开全部严格还原未折叠图」成为可单元测试的纯函数性质。</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= 05 ================= -->
+    <section id="s5">
+      <div class="sec-head"><span class="sec-num">05</span><h2>核心算法</h2></div>
+      <p class="lead">这一节定义「哪些算方法、怎么匹配、怎么解析调用、怎么构图、怎么找入口、怎么折叠」。所有步骤都可以在不理解 UI 的情况下独立实现与测试。</p>
+
+      <h3>5.1 方法切分与跨快照匹配</h3>
+      <p><strong>什么算方法节点（Java）。</strong> v1 的方法节点只包括有方法体的具名可调用体：类、接口、枚举、record、匿名类与局部类中的实例方法、静态方法、接口 <code>default</code> / <code>static</code> 方法、显式声明的构造器与 record 的紧凑构造器。抽象方法、接口抽象方法与注解类型元素没有方法体，不成为节点，只保留在签名表里用于派发与重载消歧；编译器生成的默认构造器、Lombok 等注解处理器生成的 getter / setter 在源码中不存在，同样不建节点。lambda 与方法引用不单独成为节点：其体内的调用与引用点记到最内层具名方法上，调用目标按 5.2 的接收者规则解析。字段初始化器与实例 / 静态初始化块中的调用没有宿主方法节点，不建边，按文件聚合计入 <code>call-site-outside-method</code> 诊断。</p>
+      <p><strong>逻辑键。</strong> <code>key = path#ownerChain.name[#overloadN]</code>。其中 <code>ownerChain</code> 是外层类链：嵌套类记作 <code>Outer.Inner</code>，匿名类按源码出现顺序编号为 <code>Outer$1</code>，枚举常量类体记作 <code>EnumType.CONSTANT</code>；构造器的 <code>name</code> 统一记作 <code>&lt;init&gt;</code>。默认不使用参数列表做身份的一部分：给方法加一个参数、改返回类型或修饰符仍是同一个方法，状态为「修改」。</p>
+      <p><strong>重载消歧。</strong> Java 中同名重载是常态。当同一个 <code>(path, ownerChain, name)</code> 在单侧出现多个方法时：先按参数个数一一配对；个数相同再按规范化参数类型序列配对（简单名经 import 归一为全限定名、去掉注解与参数名、可变参数归一为 <code>T[]</code>、泛型按源码字面量比较不做推断）；剩余未配对的按 <code>startByte</code> 稳定排序并标为新增 / 删除。单侧只有一个、另一侧也只有一个时，无论参数怎么变都直接配对为修改。这套规则简单、确定，并且不会把常见的签名变更误报成删增。</p>
+      <p><strong>文件重命名。</strong> 使用 <code>--find-renames</code> 得到 oldPath→newPath 映射；匹配时优先在重命名文件内部按 <code>(ownerChain, name, overload)</code> 配对，配对后以 head 路径作为联合节点的 canonical path，并保留 <code>oldPath</code>。没有检测到重命名时不做跨文件猜测。</p>
+      <p><strong>方法级 diff。</strong> <code>git diff -U0</code> 给出变更行；每行按「落在 base 方法区间还是 head 方法区间」映射到对应节点，两侧方法都命中即 <code>modified</code>。行区间包含声明、方法级注解、Javadoc 与紧邻的方法级注释；方法体之外的变更（<code>package</code>、<code>import</code>、字段、类型声明、文件级 hunk）进入非方法变更对象。不映射 git patch 文本，而是对两侧完整方法分别渲染 Before / After，并生成 Unified 行序列，避免 hunk 边界与 tree-sitter 范围不一致带来的错位。</p>
+
+      <h3>5.2 调用解析与置信度</h3>
+      <p>解析器不追求「尽量多连边」，而是追求<strong>每一条边都能说清为什么</strong>。实现上按 Java 的名字解析规则做多阶段解析：先建包 / 类型 / 成员索引与各文件的 import、<code>import static</code>、同包可见表，再沿继承链补全父类型成员，随后对每个调用点按<strong>编译期接收者类型</strong>求候选集。解析只看源码，不读 classpath 与字节码。</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th style="width:190px">调用形态（Java 示例）</th><th>解析策略</th><th style="width:96px">置信度</th></tr></thead>
+          <tbody>
+            <tr><td><code>helper(x)</code>（同类、同包静态、<code>import static</code>），<code>super.helper(x)</code></td><td>词法作用域 / 包可见性 / 静态导入 / 继承链唯一定位到方法实现</td><td><span class="tag add">EXTRACTED</span></td></tr>
+            <tr><td><code>this.computeDiscount(...)</code>、<code>CouponStack.mergeTier(...)</code>、<code>new PricingService(tax).quote(...)</code></td><td>类成员表 / 静态成员表 / 构造器返回类型唯一命中</td><td><span class="tag add">EXTRACTED</span></td></tr>
+            <tr><td>形参、字段或局部变量声明为具体类：<code>PricingService svc; svc.quote(...)</code></td><td>接收者的声明类型 + 继承链上最近的实现唯一命中</td><td><span class="tag add">EXTRACTED</span></td></tr>
+            <tr><td>声明类型为接口或抽象类：<code>CouponStrategy strategy; strategy.apply(...)</code>，仓库内有 2 个实现</td><td>候选 = 声明类型上的 <code>default</code> 实现（若有）+ 仓库内实现者的覆盖方法；全部保留，共享 <code>siteId</code>，不选「最可能」</td><td><span class="tag del">AMBIGUOUS</span></td></tr>
+            <tr><td><code>registry.resolve(ctx.region(), order.coupons()).apply(...)</code></td><td>返回类型来自注册表 / 工厂映射或枚举 <code>switch</code>，能穷举出唯一实现</td><td><span class="tag mod">INFERRED</span></td></tr>
+            <tr><td><code>Coupon::isEnabled</code> 方法引用、lambda 注册回调、<code>list.forEach(this::apply)</code></td><td>方法引用按引用点解析目标；lambda 体归到最内层具名方法，回调能被注册表唯一推出时按 <code>INFERRED</code> 处理</td><td><span class="tag add">EXTRACTED</span></td></tr>
+            <tr><td>反射（<code>Class.forName</code>、<code>Method.invoke</code>、动态代理、<code>ServiceLoader</code>）、无法推出类型的 <code>var</code>、缺失源码的跨模块调用</td><td>不建边；写 <code>unresolvedCallSites</code> 诊断，附示例调用点</td><td><span class="tag ctx">DIAGNOSTIC</span></td></tr>
+            <tr><td><code>List.of(...)</code>、<code>logger.info(...)</code> 等 JDK / 依赖库调用</td><td>目标不在仓库内：不建边、不计入未解析诊断，证据记为 <code>external</code></td><td><span class="tag ctx">外部</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <ul>
+        <li><strong>接口与继承的候选规则。</strong> 调用点按编译期声明类型解析，不猜运行时动态派发。声明类型是具体类时，沿父类链找到最近的可见实现即 <code>EXTRACTED</code>；声明类型是接口或抽象类时，候选是声明类型上的 <code>default</code> 实现（若有）与仓库内实现者中覆盖 / 继承该方法的实现——恰好 1 个为 <code>EXTRACTED</code>，多个为 <code>AMBIGUOUS</code>，一个都没有且声明类型来自仓库外则按外部调用处理，否则记未解析诊断。<code>super.m()</code> 固定指向父类实现，不展开子类覆盖。</li>
+        <li><strong>候选边与遍历。</strong> 一条 <code>AMBIGUOUS</code> 证据会展开成多条候选边（共享 <code>siteId</code>），反向遍历把它们全部视为可能上游，宁可多带一个候选也不漏掉真实调用。</li>
+        <li><strong>合并两侧证据。</strong> 同一对 <code>from→to</code> 在 base 与 head 各有多处调用点时合并为一条并集边；<code>confidence = max(两侧置信度)</code>，优先级 <code>EXTRACTED &gt; INFERRED &gt; AMBIGUOUS</code>，两侧明细保留在 <code>evidence</code>。</li>
+        <li><strong>不吞错误。</strong> 解析失败的调用点写入诊断并计数；UI 在配置 / 诊断入口给出数量，CLI 可通过 <code>--strict</code> 让诊断导致非零退出。</li>
+      </ul>
+
+      <h3>5.3 并集图、图内变更与孤立判定</h3>
+      <p>在完整并集图 <code>U</code> 上按顺序执行下面的步骤。所有集合运算都是确定性的，不依赖遍历顺序；入度与可达性均在 <code>U</code> 上计算。</p>
+      <div class="code-card">
+        <div class="code-head"><span>构图算法（无排除阶段）</span><span>Pseudocode</span></div>
+        <pre><code><span class="c"># 输入：U = (V_U, E_U)；已按 asChanged 过滤的原始方法变更 C</span>
+<span class="k">1.</span> <span class="t">C_main</span> ← { c ∈ C | indegU(c) &gt; 0  或  ∃ c' ∈ C, c' ≠ c 且 c →⁺ c' }
+<span class="k">2.</span> <span class="t">C_iso</span>  ← C \ C_main
+
+<span class="k">3.</span> <span class="t">R</span> ← { v ∈ V_U | 存在 c ∈ C_main，v →* c }       <span class="c"># 反向闭包，含长度 0 路径</span>
+<span class="k">4.</span> <span class="t">V_raw</span> ← R                                  <span class="c"># C_main ⊆ R；不加入仅下游节点</span>
+<span class="k">5.</span> <span class="t">E_raw</span> ← { (u,v) ∈ E_U | u ∈ V_raw 且 v ∈ V_raw }
+
+<span class="k">6.</span> <span class="t">roots</span> ← 自然根 { v ∈ V_raw | indegU(v) = 0 }
+           ∪ 无外部入边的根 SCC（大小 &gt; 1 或自环，作为虚拟入口组）
+<span class="k">7.</span> 对 V_raw 中每个节点计算：
+     state(n) = deleted  | 仅 base 存在
+              = added    | 仅 head 存在
+              = modified | base/head 皆在，且 diff 命中
+              = context  | 其余
+<span class="k">8.</span> 对 E_raw 中每条边计算 state(e)：head-only = added；base-only = removed；否则 existing
+<span class="k">9.</span> 调用环证据：分别对 G_B、G_H、G_raw 做 SCC，写回每条边的 cycle 标记</code></pre>
+      </div>
+      <p><strong>为什么孤立判定用「无入边且无长度 ≥ 1 的前向路径到其他变更」。</strong> 若一个变更方法 c 被任意节点调用（包括自环），它就在某条从根出发的反向链路上，应进入主图；若它没有入边但调用了另一个变更方法 d，它是 d 的上游入口，应随 d 的反向闭包进入主图。只有「既没人调它、它也不通向别的变更」的变更方法才是真正无法挂到任何入口链路上的孤点。非方法变更始终没有方法节点，所以全部归入孤立区（独立分组），不参与上述判定。</p>
+
+      <h3>5.4 入口、共享节点与入口分组</h3>
+      <p>入口不预设类型。在未排除的图上，入口就是 <code>roots</code> 中的自然根或根 SCC 虚拟组；界面只使用「入口」这一中性标签。有证据的附加信息（如调用方数量为 0、位于调用环）可以作为副标签，但不能推导「生产入口」这类结论。</p>
+      <p>每个入口组 <code>g</code> 对应它沿调用方向可达的、同时属于 <code>V_raw</code> 的所有节点，即 <code>Reach(g)</code>。共享节点不复制：<code>V_raw</code> 是集合，节点在图上只有一个实例，多个入口的路径自然在它身上汇合。折叠一个入口组时，隐藏的是<strong>仅由该组可达的独占节点</strong>；共享节点若仍被其他可见入口到达则保留。原型中四个主入口直接汇入 <code>PricingService.quote</code>，因此单个展开只会多出入口节点本身；而旧退款入口独占了 <code>LegacyRefundJob</code> → <code>LegacyPricingAdapter</code> → 被删除的 <code>LegacyDiscount</code>，它是一条可供独立折叠的真实分支。</p>
+
+      <h3>5.5 远入口折叠：折入口组，不截断语义</h3>
+      <p>折叠要解决的是「核心方法被几十个入口调用」以及「某个入口链路很长」造成的规模膨胀，同时不能悄悄删掉一条真实链路。规则分五步，全部是纯函数：</p>
+      <ol>
+        <li><strong>先做排除后的显示图。</strong> 按第 06 节得到 <code>V₀</code>、<code>E₀</code>，重算节点入度与入口根集合 <code>R₀</code>（节点分为自然根与边界入口）。</li>
+        <li><strong>算深度。</strong> <code>d(v)</code> = 在 <code>E₀</code> 中 <code>v</code> 沿调用方向到最近变更方法（<code>C_main</code>）的最少跳数，多源 BFS 在反向边上完成。所有变更节点 <code>d = 0</code>。K 默认取 2，可在配置或工具栏调整（1–3）。</li>
+        <li><strong>划分近入口与远入口。</strong> 入口组 <code>g</code> 的深度 <code>d(root_g) ≤ K</code> 为近入口，否则为远入口；已被用户在会话中展开的远入口视作近入口（集合 <code>Expanded</code>）。根 SCC 组取组内最小深度作为组长深度。</li>
+        <li><strong>构造可见集。</strong> <code>V_vis = Core ∪ ⋃ Reach(g)</code>，其中 <code>Core = { v | d(v) ≤ K }</code>，<code>Reach(g)</code> 是 <code>V₀</code> 中从入口组可达的所有节点；对 <code>g</code> 取全部近入口与 <code>Expanded</code> 中的远入口。边界入口本身也是 <code>R₀</code> 的成员，遵循同一规则。可见边 <code>E_vis</code> 取 <code>E₀</code> 在 <code>V_vis</code> 上的诱导边。</li>
+        <li><strong>为未展开的远入口聚桶。</strong> 对每个仍为远入口的组 <code>g</code>，求它「第一次碰到可见集」的位置集合：<code>First(g) = { v ∈ V_vis | 存在 u ∉ V_vis，使 root_g →* u 且 (u,v) ∈ E₀ }</code>。对每个 <code>v ∈ First(g)</code>，在 <code>v</code> 的入侧生成或累加一个计数桶，显示为「⋯ N 个上游入口」，N 为 <code>First</code> 包含 v 的远入口组数。若一个入口分叉后从多处汇入可见集，它在每个汇入桶中各计一次，标签语义是「N 个入口由此汇入」。</li>
+      </ol>
+      <p>原型正好给出两个可观察的验证：默认 K=2 时，四个主入口根深度为 3（<code>submit → quote → calculate → apply</code>），全部落在「⋯ 4 个上游入口」桶里，桶挂在第一次可见的 <code>PricingService.quote</code> 上；<code>LegacyRefundJob.run</code> 深度为 2，是近入口，所以旧退款分支完整可见。在桶上点击后四个组进入 <code>Expanded</code>，桶消失而共享的 <code>quote</code> 保持不变；只从清单展开一个入口时，桶的计数减为 3。把 <code>Expanded</code> 设为全部入口组时，<code>V_vis = V₀</code> 且 <code>E_vis = E₀</code>，即严格还原未折叠图——这条性质应作为属性测试。</p>
+      <div class="callout">
+        <span class="c-tag">保底规则</span>
+        <div>
+          <p>当 <code>V_vis</code> 仍超过展示预算（见第 09 节）时，先自动把 K 降到 1 并给出明显提示，再仍超出则只展示计数桶并提示用户逐桶展开；任何情况下都不按出度或随机顺序丢弃节点。深度、排序与桶分配全部使用稳定键，展开顺序不影响最终视图的等价性。</p>
+        </div>
+      </div>
+
+      <h3>5.6 确定性从哪来</h3>
+      <ul>
+        <li><strong>输入封闭。</strong> 解析后的 base/head OID、toolVersion、grammarVersions、configHash 进入 <code>inputHash</code>；缓存命中即复用同一 bundle。</li>
+        <li><strong>无环境泄漏。</strong> 时间戳、主机名、绝对路径、用户名、locale、时区不写入 bundle；日志可以另写，但不参与缓存哈希。</li>
+        <li><strong>排序不靠 locale。</strong> 所有集合按 <code>(path, startByte, name, arity, id)</code> 的 UTF-16 码元序排序，字符串比较不用 <code>localeCompare</code>；JS Map/Set 的插入顺序不作为语义顺序，输出前显式排序。</li>
+        <li><strong>证据地址用字节，不用行列。</strong> tree-sitter 节点用 UTF-8 字节偏移；行列号只在展示层由快照内容换算，避免换行符或 Unicode 规范化差异影响匹配。</li>
+        <li><strong>版本钉死。</strong> tree-sitter 与 grammar 使用精确版本并在 bundle 中记录；升级 grammar 必然导致缓存失效与新 bundle。</li>
+        <li><strong>解析失败不拖垮全局。</strong> 单个文件语法错误时保留可解析的子树、记录文件级诊断；若方法区间不可靠则该文件不参与方法匹配，变更仍以孤立/非方法对象保留并带警告。</li>
+      </ul>
+
+      <h3>5.7 行内差异：一行里只改了一部分</h3>
+      <p>行级 diff 只能回答「哪几行变了」。真实审查里最常见的恰恰是「这一行还在，但里面换了几个词」——例如把 Java 里的 <code>computeDiscount(coupon, total, ctx)</code> 改成 <code>computeDiscount(tier, total, ctx)</code>。如果整行标红再整行标绿，审查者还得逐字对照。因此统一渲染在行级 diff 之上再加一层确定性的<strong>行内差异（intra-line / token 级）</strong>：行级底色不变，只把真正变化的 token 标出来。</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th style="width:138px">步骤</th><th>规则</th><th style="width:230px">退化 / 护栏</th></tr></thead>
+          <tbody>
+            <tr><td><strong>1. 块内配对</strong></td><td>在一个 hunk 内取连续的 <code>del</code> 块和紧随其后的 <code>add</code> 块，用<strong>加权 LCS</strong> 做单调对齐：两行相似度 = <code>2·LCS(token) / (|A|+|B|)</code>；只有 ≥ 0.5 才允许配对（内部放大为 0–2000 的整数分，避免浮点并列；得分相同优先更早配对）。只在块内按顺序配对，不跨 hunk、不跨行。</td><td>整行重写（相似度 &lt; 0.5）、纯新增行、纯删除行不配对，保持整行底色，不强行标出「改了一点点」。</td></tr>
+            <tr><td><strong>2. token 切分</strong></td><td>固定正则：双引号字符串与文本块、字符字面量、<code>//</code> 行注释、标识符（含 <code>$</code>）、数字（含下划线、进制与 <code>L / f / d</code> 后缀）、空白串、单个标点。token 化只依赖文本、不做语法推断，与 Java grammar 解耦；<code>::</code>、<code>-&gt;</code>、<code>&gt;&gt;&gt;</code> 等运算符按相邻单标点切开也保持两侧一致，不影响配对结果。</td><td>单行超过 400 token 时放弃行内差异，退化为整行高亮（性能护栏）。</td></tr>
+            <tr><td><strong>3. token 级 LCS</strong></td><td>对配对的两行 token 序列求 LCS，回溯得到 <code>eq</code> / <code>del</code> / <code>ins</code> 片段并合并相邻同类。删除行只投影 <code>eq + del</code>，新增行只投影 <code>eq + ins</code>，各自都能原样还原本侧文本。</td><td>纯空白变化不单独标记（按 <code>eq</code> 处理），只保留整行底色，避免缩进或空格制造噪音。</td></tr>
+            <tr><td><strong>4. 产出与复用</strong></td><td>片段以 <code>InlineSpan[]</code> 挂在对应 <code>DiffLine</code> / <code>UnifiedLine</code> 上，按旧行号 / 新行号建索引。<code>Unified</code>、<code>Before</code>、<code>After</code> 三个标签页共用同一份片段：Before 显示被替换或删除的 token，After 显示新增或替换后的 token。</td><td>配对成功但本侧没有实际变化片段（如块内被移动的相同行）时不挂 <code>spans</code>，只保留整行底色；整行新增方法（如 <code>mergeTier</code>）天然没有行内标记。</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p><strong>放在哪一层。</strong> 行内片段由分析层的 <code>DiffBuilder</code> 在生成行级 diff 时一并产出并写入 bundle 缓存（它是输入封闭的纯函数），前端只负责渲染。这样 CLI、CI 报告与 Web UI 看到的是同一套高亮，也便于用 golden JSON 固定配对与切分结果；<code>+N / −M</code> 统计仍按 <code>git --numstat</code> 的行级口径，不因行内 token 数改变。</p>
+      <div class="callout">
+        <span class="c-tag">示例</span>
+        <p><code>CouponStack.apply</code> 里 <code>for (Coupon coupon : eligible)</code> → <code>for (Coupon tier : tiers.ordered())</code>：只标出 <code>coupon</code> / <code>eligible</code> 与 <code>tier</code> / <code>tiers.ordered()</code>；同一块里未变的 <code>total = total.subtract(discount).max(BigDecimal.ZERO);</code> 只有整行底色。<code>calculate</code> 里 <code>BigDecimal taxable = subtotal.add(shipping);</code> → <code>BigDecimal taxable = pricing.total().add(shipping);</code> 只标 <code>subtotal</code> → <code>pricing.total()</code>，而完全新增的 <code>CouponStackResult pricing = …</code> 保持整行浅绿。</p>
+      </div>
+      <p><strong>边界与取舍。</strong> 一行拆成多行或多行合成一行时，行级配对可能只配到其中一部分，未配对的行整行高亮——这是有意的退化，不做跨行的字符级对齐猜测；重排块中相同的行没有行内片段，只保留底色，提示它是块内移动而不是改写。视觉上删除 / 新增片段分别用语义标签 <code>&lt;del&gt;</code> / <code>&lt;ins&gt;</code>（去掉浏览器默认删除线与下划线），整行浅底色 + 深一档片段底色 + 1px 下边线 + 字重 650；长行软换行时片段随文本折行（<code>box-decoration-break: clone</code>），颜色之外还有下边线与字重两条线索，灰度打印仍可辨。</p>
+    </section>
+
+    <!-- ================= 06 ================= -->
+    <section id="s6">
+      <div class="sec-head"><span class="sec-num">06</span><h2>排除配置规范</h2></div>
+      <p class="lead">功能层不做任何语义排除。测试目录、生成代码、vendor 目录要不要隐藏，完全由仓库根目录的 <code>.review-graph.yml</code> 决定；配置文件随代码提交，本地与 CI 读同一份。界面上的「排除规则」抽屉是这份配置的编辑草稿：开关与模式都能改，但只有点「应用」才影响当前会话，工具本身不写仓库文件。</p>
+
+      <div class="code-card">
+        <div class="code-head"><span>.review-graph.yml</span><span>YAML · v1</span></div>
+        <pre><code>version: 1
+exclude:
+  asUpstream:              <span class="c"># 开关一：谁不算上游调用方</span>
+    enabled: true
+    patterns:
+      - <span class="s">"src/test/**"</span>
+      - <span class="s">"**/*Test.java"</span>
+  asChanged:               <span class="c"># 开关二：谁不算变更对象（种子）</span>
+    enabled: true
+    patterns:
+      - <span class="s">"**/generated/**"</span>
+<span class="c"># 可选：默认折叠深度（1–3），不写时取 2</span>
+view:
+  upstreamDepth: 2</code></pre>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th style="width:172px">规则/场景</th><th>语义</th><th style="width:180px">界面结果</th></tr></thead>
+          <tbody>
+            <tr><td><code>asChanged</code> 开启且命中</td><td>在种子阶段把该变更对象移出 <code>C</code>，不参与孤立判定、反向闭包与局部图；记录命中的模式。</td><td>不进入默认图与孤立列表；变更页显示「N 个变更对象被排除」卡片，可临时显示。</td></tr>
+            <tr><td><code>asChanged</code> 关闭</td><td>模式保留但不生效，所有变更进入正常分析。</td><td>卡片消失，对象作为普通孤立/非方法变更显示，不再带「临时」标记。</td></tr>
+            <tr><td><code>asUpstream</code> 开启且命中未变更方法</td><td>反向闭包 <code>R</code> 照常计算以获知真实入口与隐藏数量，但视图中移除匹配的未变更调用方，遍历在它之前截断。</td><td>下游节点出现兜底条「N 个上游被排除 · 展开」；全部上游被排除时仍是边界入口，附「上游均被排除」。</td></tr>
+            <tr><td><code>asUpstream</code> 开启且命中变更方法自身</td><td><strong>不隐藏。</strong> 它作为审查对象由 <code>asChanged</code> 决定；如果它同时也是别的变更的上游调用方，它仍以变更节点身份留在图中。</td><td>节点正常显示为其变更状态；不会出现「节点被自己排除」的矛盾。</td></tr>
+            <tr><td><code>asUpstream</code> 关闭</td><td>模式保留但不生效，所有未变更调用方进入图。</td><td>被隐藏的测试入口作为普通入口显示；兜底条全部消失。</td></tr>
+            <tr><td>临时展开</td><td>只修改会话中的 <code>revealedCallerIds</code> / <code>revealedChangeIds</code>，一次展开一层直接调用方；不写入 YAML。</td><td>节点/边加「临时展开」样式与虚线；再次点击或应用配置时收起。</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>匹配规则与优先级</h3>
+      <ul>
+        <li><strong>匹配对象：</strong> 仓库相对 POSIX 路径，如 <code>src/test/java/com/acme/checkout/pricing/CouponStackTest.java</code>。分析开始时把配置里的 <code>\</code> 统一归一为 <code>/</code>，去掉前导 <code>./</code>；以 <code>/</code> 结尾的目录模式等价改写为 <code>dir/**</code>。</li>
+        <li><strong>Glob 语义：</strong> v1 固定使用大小写敏感匹配（<code>picomatch</code> 语义，<code>dot: true</code>），支持 <code>*</code>、<code>**</code>、<code>?</code>、<code>{a,b}</code>、字符类；不支持前导 <code>!</code> 否定，避免规则顺序带来隐式优先级。需要「排除 A 但保留 A/special」时请写更具体的正向模式，或后续通过版本化 schema 增加有序 <code>include</code> 列表。</li>
+        <li><strong>重命名文件：</strong> base 路径或 head 路径任一命中模式即视为命中，并在排除记录中写明命中的路径与模式。</li>
+        <li><strong>CLI 覆盖：</strong> <code>--exclude-upstream-glob</code> / <code>--exclude-changed-glob</code> 追加到对应列表（不替换文件配置），追加项在 bundle 的 <code>meta.cliOverrides</code> 中可见；CI 不传 CLI 覆盖即可完全复现本地配置。</li>
+        <li><strong>非法配置：</strong> 未知键、空模式、非字符串模式导致分析在 <code>view</code> 阶段前失败并给出带行号的错误；未找到配置文件等同默认全空配置，并在诊断中提示。</li>
+        <li><strong>缓存失效：</strong> 配置生效值（解析后的两个开关 + 模式列表 + depth）参与 <code>configHash</code>；仅改注释或键顺序不失效。</li>
+      </ul>
+
+      <h3>配置抽屉：规则的增、改、删</h3>
+      <p>界面不显示只读的 YAML 预览，而是把两个规则组直接做成可编辑列表：看到的就是规则本身，改的就是要应用的草稿。抽屉不写仓库文件——这与不变量 I6「只读仓库」一致；需要持久化时用底部的「复制 YAML」把草稿贴回 <code>.review-graph.yml</code>，或直接在编辑器里修改。</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th style="width:128px">操作</th><th>行为</th><th style="width:220px">校验 / 反馈</th></tr></thead>
+          <tbody>
+            <tr><td><strong>启停规则</strong></td><td>组头开关控制 <code>enabled</code>；关闭后模式保留但不参与匹配，影响预估立即改写为「规则关闭：…」。</td><td>草稿态；点「应用并重新计算」后才重算视图。</td></tr>
+            <tr><td><strong>编辑模式</strong></td><td>每条模式右侧的编辑按钮进入行内编辑：输入框替换该行，Enter / ✓ 保存进草稿，Esc / × 取消并恢复原值；失焦不自动保存。</td><td>实时校验：空、未闭合的 <code>[</code> / <code>{</code>、以 <code>\</code> 结尾、与同组已有模式重复。错误显示在输入框下方并把输入框标红，不弹窗、不提交。</td></tr>
+            <tr><td><strong>添加规则</strong></td><td>每组底部的「＋ 添加规则」在原位出现新的输入行；保存后追加到该组列表末尾，按同样规则校验。</td><td>列表为空时显示「规则开启时不会排除任何对象」，影响预估同步说明。</td></tr>
+            <tr><td><strong>删除规则</strong></td><td>每条模式右侧的删除按钮直接从草稿移除；草稿整体可取消，误删可恢复。</td><td>删除正在编辑的行会结束编辑；删除后影响预估立即重算。</td></tr>
+            <tr><td><strong>影响预估</strong></td><td>每组卡片底部显示按当前草稿计算出的匹配结果，例如「按当前草稿：将隐藏 2 个上游调用方」「未匹配任何上游调用方」；它不是静态文案，而是拿草稿对示例对象实算出来的。</td><td>应用前只有草稿变化：画布、入口数、孤立数与顶栏计数都不变。</td></tr>
+            <tr><td><strong>应用 / 取消</strong></td><td>「应用并重新计算」先提交仍在编辑且合法的输入，再写入会话配置、重置临时展开、刷新计数与视图；输入非法时停在抽屉里提示，不应用。「取消」、Esc 或关闭抽屉都丢弃草稿。</td><td>只写会话配置，不改写 <code>.review-graph.yml</code>；编辑态下按 Esc 先取消本次编辑，再按一次才关闭抽屉。</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout warn">
+        <span class="c-tag">遮蔽真相</span>
+        <div>
+          <p><code>asUpstream</code> 可能让一个变更方法看起来「没有上游」——如果它的所有调用方都在 <code>src/test/**</code>。系统不允许把这种状态显示成「无调用方」。边界计数来自未排除的 <code>U</code>：<code>hiddenCallers(v) = { u | (u,v) ∈ E_U，u ∉ V₀ }</code>。兜底条始终报告<strong>直接</strong>被隐藏的调用方个数（更深层的祖先不重复计数）；展开一层后，新出现的上游节点会各自携带自己的边界条。测试文件排除后 <code>ReceiptFormatter.formatReceiptCoupons</code> 只剩孤点外观，但它明确显示「1 个上游被排除」，而非被误放到孤立页。</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= 07 ================= -->
+    <section id="s7">
+      <div class="sec-head"><span class="sec-num">07</span><h2>前端信息架构与交互设计</h2></div>
+      <p class="lead">审查界面围绕一个工作流组织：<strong>先选入口或变更，再看图，再读 diff</strong>。画布占据视觉中心；左侧导航只做索引；右侧抽屉只在需要证据时出现。界面不提供「让 AI 总结」之类的逃逸入口，也不在图上叠加评分。</p>
+
+      <h3>7.1 布局：六个区域</h3>
+      <div class="figure">
+        <div class="fig-scroll">
+          <div class="figure-body" style="padding:14px 14px 16px">
+            <div class="uimap" role="img" aria-label="界面布局示意：A 顶栏、B 左侧审查索引、C 画布工具栏、D 调用图画布、E 图例、F 右侧证据抽屉">
+              <div class="um-top"><span class="um-pin static">A</span><b>循迹</b><span style="font-family:var(--mono);font-size:9.5px">acme/checkout-api</span><span style="font-family:var(--mono);font-size:9px;color:var(--muted)">main ← feat/coupon-stack</span><span class="um-pill">+55 −32 · 6 图内方法 · 1 排除</span></div>
+              <div class="um-body">
+                <div class="um-side">
+                  <div class="um-side-head"><span class="um-pin static">B</span><span>审查索引</span></div>
+                  <div class="um-tabs"><span class="on">变更 6</span><span>入口 5</span><span>孤立 3</span></div>
+                  <div class="um-row on">CouponStack.apply<i></i></div>
+                  <div class="um-row">CouponStack.mergeTier<i></i></div>
+                  <div class="um-row">OrderTotalCalculator.calculate<i></i></div>
+                  <div class="um-row">LegacyPricingAdapter.quote<i></i></div>
+                  <div class="um-row">LegacyDiscount.compute<i></i></div>
+                  <div class="um-row" style="border-style:dashed;background:#FCF7EC">1 个变更对象被排除<i></i></div>
+                  <div class="um-side-note">列表是图的无障碍等价入口，键盘可达；此处只示意前三类索引。</div>
+                </div>
+                <div class="um-stage">
+                  <svg class="um-svg" viewBox="0 0 430 355" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
+                    <defs>
+                      <marker id="um-a" markerUnits="userSpaceOnUse" markerWidth="7" markerHeight="7" refX="6.2" refY="4" orient="auto"><path d="M0.8 1.4 L6.3 4 L0.8 6.6" fill="none" stroke="#A9AFBA" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></marker>
+                      <marker id="um-ab" markerUnits="userSpaceOnUse" markerWidth="7" markerHeight="7" refX="6.2" refY="4" orient="auto"><path d="M0.8 1.4 L6.3 4 L0.8 6.6" fill="none" stroke="#2557D6" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></marker>
+                    </defs>
+                    <!-- 旧退款分支：独立泳道，入口 → 适配器 → 被删方法 -->
+                    <path class="um-e" d="M95 75 H113" marker-end="url(#um-a)"/>
+                    <path class="um-e" d="M205 75 H223" marker-end="url(#um-a)"/>
+                    <!-- 主链路：折叠入口 → 共享汇合 → 修改方法（高亮为入口路径） -->
+                    <path class="um-e hl" d="M95 155 H113" marker-end="url(#um-ab)"/>
+                    <path class="um-e hl" d="M205 155 H223" marker-end="url(#um-ab)"/>
+                    <path class="um-e hl" d="M315 155 H333" marker-end="url(#um-ab)"/>
+                    <!-- 三种状态混合的调用环：apply → mergeTier → revalidate → apply -->
+                    <path class="um-e" d="M380 176 V214" marker-end="url(#um-a)"/>
+                    <path class="um-e" d="M335 237 H317" marker-end="url(#um-a)"/>
+                    <path class="um-e" d="M300 216 C310 192 322 180 346 177.5" marker-end="url(#um-a)"/>
+                    <rect x="322" y="196" width="46" height="14" rx="7" fill="#F3F0FA" stroke="#CEC4E7"/>
+                    <text x="345" y="206" text-anchor="middle" font-size="7.2" fill="#5B4798">↻ 调用环</text>
+                    <!-- 节点 -->
+                    <g transform="translate(5,54)">
+                      <rect width="90" height="42" rx="8" fill="#FCFBF8" stroke="#D6D2C7"/>
+                      <text class="n-owner" x="10" y="16">旧退款分支</text>
+                      <text class="n-name" x="10" y="32">refund</text>
+                    </g>
+                    <g transform="translate(115,54)">
+                      <rect width="90" height="42" rx="8" fill="#FFFAF0" stroke="#D9B578"/>
+                      <rect x="1.5" y="9" width="2.6" height="24" rx="1.3" fill="#B8660D"/>
+                      <text class="n-owner" x="10" y="16">LegacyPricingAdapter</text>
+                      <text class="n-name" x="10" y="32"><tspan class="n-glyph" fill="#A8570A">~ </tspan>quote</text>
+                    </g>
+                    <g transform="translate(225,54)">
+                      <rect width="90" height="42" rx="8" fill="#FDF3F1" stroke="#D49A91" stroke-dasharray="3 2.6"/>
+                      <rect x="1.5" y="9" width="2.6" height="24" rx="1.3" fill="#B23A2F"/>
+                      <text class="n-owner" x="10" y="16">LegacyDiscount</text>
+                      <text class="n-name n-del" x="10" y="32"><tspan class="n-glyph" fill="#B23A2F">− </tspan>compute</text>
+                    </g>
+                    <g transform="translate(5,134)">
+                      <rect width="90" height="42" rx="8" fill="#F9F7F1" stroke="#A9A395" stroke-dasharray="3 2.6"/>
+                      <text class="n-fold" x="45" y="26" text-anchor="middle">⋯ 4 个上游入口</text>
+                    </g>
+                    <g transform="translate(115,134)">
+                      <rect width="90" height="42" rx="8" fill="#FCFBF8" stroke="#D6D2C7"/>
+                      <text class="n-owner" x="10" y="16">PricingService</text>
+                      <text class="n-mini" x="80" y="16" text-anchor="end">汇合</text>
+                      <text class="n-name" x="10" y="32">quote</text>
+                    </g>
+                    <g transform="translate(225,134)">
+                      <rect width="90" height="42" rx="8" fill="#FFFAF0" stroke="#D9B578"/>
+                      <rect x="1.5" y="9" width="2.6" height="24" rx="1.3" fill="#B8660D"/>
+                      <text class="n-owner" x="10" y="16">OrderTotalCalculator</text>
+                      <text class="n-name" x="10" y="32"><tspan class="n-glyph" fill="#A8570A">~ </tspan>calculate</text>
+                    </g>
+                    <g transform="translate(335,134)">
+                      <rect width="90" height="42" rx="8" fill="#FFFAF0" stroke="#D9B578"/>
+                      <rect x="1.5" y="9" width="2.6" height="24" rx="1.3" fill="#B8660D"/>
+                      <text class="n-owner" x="10" y="16">CouponStack</text>
+                      <text class="n-name" x="10" y="32"><tspan class="n-glyph" fill="#A8570A">~ </tspan>apply</text>
+                    </g>
+                    <g transform="translate(225,216)">
+                      <rect width="90" height="42" rx="8" fill="#FCFBF8" stroke="#D6D2C7"/>
+                      <text class="n-owner" x="10" y="16">CouponStack</text>
+                      <text class="n-name" x="10" y="32">revalidate</text>
+                    </g>
+                    <g transform="translate(335,216)">
+                      <rect width="90" height="42" rx="8" fill="#F2FAF5" stroke="#8FBEAA"/>
+                      <rect x="1.5" y="9" width="2.6" height="24" rx="1.3" fill="#1C7C54"/>
+                      <text class="n-owner" x="10" y="16">CouponStack</text>
+                      <text class="n-name" x="10" y="32"><tspan class="n-glyph" fill="#1C7C54">+ </tspan>mergeTier</text>
+                    </g>
+                  </svg>
+                  <div class="um-tool"><span class="um-pin static">C</span>− &nbsp;91%&nbsp; + &nbsp; ⤢ &nbsp;│&nbsp; 聚焦 2 跳 &nbsp; 全部入口</div>
+                  <div class="um-legend"><span class="um-pin static">E</span><span>~ 修改 &nbsp;+ 新增 &nbsp;− 删除 &nbsp;· 上下文 &nbsp;│&nbsp; ─ 调用 &nbsp;<span style="color:var(--accent-deep)">─ 高亮路径</span> &nbsp;↻ 调用环</span></div>
+                  <span class="um-pin flt" style="right:10px;bottom:10px">D</span>
+                </div>
+                <div class="um-drawer">
+                    <div class="ud-top"><span class="um-pin static">F</span><span class="ud-bar amber"></span><span class="ud-bar"></span></div>
+                    <div class="ud-title">apply</div>
+                    <div class="ud-sub">CouponStack.java:42–63 · Unified</div>
+                    <div class="ud-code">
+                      <span class="h">@@ -42,17 +42,22 @@</span>
+                      <span>  apply(Order order, ...) {</span>
+                      <span>    List&lt;Coupon&gt; eligible = ...;</span>
+                      <span class="a">+   CouponTier tiers = mergeTier(...);</span>
+                      <span class="a">+   if (tiers.exclusive()) { ... }</span>
+                      <span class="d">-   for (Coupon c : eligible) {</span>
+                      <span class="d">-     BigDecimal discount = ...</span>
+                      <span class="a">+   for (Coupon t : tiers.ordered()) {</span>
+                      <span>    return result;</span>
+                    </div>
+                    <div class="ud-foot"><span>← 上一条</span><span>1 / 9</span><span>下一条 →</span></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        <div class="fig-hint" hidden>← 左右滑动查看完整示意图 →</div>
+        <div class="figure-cap"><b>图 2 · 界面布局示意（非等比线框）。</b> A 顶栏 · B 左侧导航（变更 / 入口 / 孤立） · C 画布工具栏（缩放、适应、聚焦 2 跳 / 全部入口） · D 调用图画布（入口在左、变更在右，共享节点只画一次） · E 图例与兜底条 · F 右侧证据抽屉（变更节点：方法级 diff；上下文节点：只读源码；均含调用关系）。具体视觉见 <code>交互原型.html</code>。</div>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th style="width:78px">区域</th><th style="width:154px">职责</th><th>设计要点</th></tr></thead>
+          <tbody>
+            <tr><td><strong>A 顶栏</strong></td><td>范围与全局状态</td><td>始终显示仓库、分支/commit range、diff 总行数、图内/孤立/被排除数量；「排除规则」打开配置抽屉；「重置」恢复默认配置与会话态。审查者一眼确认「我在看哪段代码、隐藏了什么」。</td></tr>
+            <tr><td><strong>B 左侧导航</strong></td><td>三种索引：变更 / 入口 / 孤立</td><td>变更页按文件分组并给出行号、入口数与 +/−；入口页区分「已展开 / 折叠在计数节点中 / 被排除的上游」；孤立页按文件列出方法与非方法变更。列表是图的无障碍等价入口，也是键盘用户的主要操作路径。</td></tr>
+            <tr><td><strong>C 画布工具栏</strong></td><td>视图尺度控制</td><td>缩放 −/百分比/+/适应；「聚焦 2 跳 / 全部入口」分段开关对应默认 K=2 与全展开。所有按钮的激活态由真实视图状态决定，不靠点击态残留。</td></tr>
+            <tr><td><strong>D 画布</strong></td><td>主舞台</td><td>左→右分层：入口列在左，共享服务/计算节点在中，变更与调用环在右；旧分支可布置在上方独立泳道。边为平滑曲线，标签只给增删/推断/环等需要解释的边；选中节点时抽屉打开并自动平移，使节点留在抽屉左侧可见区。</td></tr>
+            <tr><td><strong>E 浮层</strong></td><td>图例、兜底条、计数桶</td><td>图例常驻左下（可被压缩但仍一屏可读）；边界条紧贴被遮蔽节点下方，显示「N 个上游被排除」而不是隐藏在 tooltip 里；计数桶以虚线卡片渲染，明确区别于真实方法节点。</td></tr>
+            <tr><td><strong>F 抽屉</strong></td><td>证据</td><td>从右侧滑出，不推挤画布；头部固定（状态、文件、签名、统计或源码范围、关系摘要），中部滚动：变更节点是 diff 标签页（含 token 级行内差异）+ 调用关系，上下文节点是角色说明 + 只读节点源码 + 调用关系；底部固定（上一条/下一条、Esc 提示）。打开抽屉时自动调整视图使选中节点落在抽屉左侧的可视区域中心。</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>7.2 交互规格</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th style="width:178px">操作</th><th>结果</th><th style="width:160px">退出 / 备注</th></tr></thead>
+          <tbody>
+            <tr><td><strong>点击变更节点</strong>（修改/新增/删除）</td><td>选中节点（蓝色描边），清除入口高亮；打开 diff 抽屉并默认停在 <code>Unified</code>；节点被平移到抽屉左侧可视区中央附近；侧栏对应行高亮。</td><td>Esc / 关闭按钮 / 画布空白 / 再点其他节点。</td></tr>
+            <tr><td><strong>点击上下文节点</strong>（如共享汇合点或环中未变更方法）</td><td>打开「上下文节点」抽屉：角色说明下方展示<strong>完整节点源码</strong>（只读、带行号、语法着色、软换行），再列调用关系。源码区明示「未变更 · base 与 head 相同」，<strong>没有 Unified/Before/After 标签页、不显示 +/− 统计、不着增删底色</strong>——读代码是为了理清调用逻辑，<strong>不伪造 diff</strong>，也<strong>不标成新/改/删</strong>。</td><td>关系行可跳到相邻变更或入口；Esc / 关闭按钮 / 画布空白关闭。</td></tr>
+            <tr><td><strong>点击入口节点 / 入口清单行</strong></td><td>进入路径高亮：根节点保留描边，其余节点和边淡化，路径上的边变蓝加粗；抽屉关闭；右上出现高亮条，显示入口名、可达变更数、路径边数。若入口原处于折叠状态，会先展开该入口组。</td><td>再点同一入口、点高亮条「清除」、Esc、点画布空白。</td></tr>
+            <tr><td><strong>点击计数桶「⋯ N 个上游入口」</strong></td><td>一次展开桶内全部入口组；桶消失（或计数减少），已展开入口之间共享的节点不重复出现。</td><td>点击画布上的「收起 N 个入口」或工具栏「聚焦 2 跳」回到折叠态。</td></tr>
+            <tr><td><strong>入口页签点击单个折叠入口</strong></td><td>只展开该入口组并立即高亮其路径；桶的计数按剩余折叠组减少。</td><td>与点击桶的批量化操作互补。</td></tr>
+            <tr><td><strong>点击节点下方的「排除 N 个上游 · 展开」</strong></td><td>会话级临时展开一层匹配 <code>asUpstream</code> 的直接调用方；测试调用方以虚线蓝色卡片出现在左侧，边为蓝色虚线并带「临时展开」标签；兜底条变为「已临时展开 · 收起」。</td><td>不写入配置文件；再点同一条收起；应用配置会重置所有临时展开。</td></tr>
+            <tr><td><strong>抽屉内切换 Unified / Before / After</strong></td><td><code>Unified</code> 显示变更 hunk 与上下文，配对行做<strong>行内差异</strong>：整行浅红/浅绿底表示行级变化，真正变化的 token 用深一档底色 + 下边线 + 加粗标出；未配对或相似度低的行保持整行底色。<code>Before</code>/<code>After</code> 显示完整方法并复用同一份行内片段（Before 标被替换或删除的 token，After 标新增或替换后的 token）。新增方法无 Before，删除方法无 After，空侧给出明确文案。</td><td>每次打开新变更默认回到 Unified；行内高亮不改变 +/− 行级统计。</td></tr>
+            <tr><td><strong>抽屉内点击调用关系行</strong></td><td>变更节点 → 切换为该变更的 diff 抽屉；上下文节点 → 打开上下文抽屉；入口 → 关闭抽屉并高亮路径；被排除的测试调用方 → 临时展开并高亮。</td><td>关系行带边状态与置信度徽标。</td></tr>
+            <tr><td><strong>上一条 / 下一条</strong></td><td>按固定审查序列（图内变更按文件顺序，随后孤立区各项，临时显示的排除项排在最后）移动；循环禁用，不绕回。</td><td>位置显示「n / N」。</td></tr>
+            <tr><td><strong>配置抽屉 · 规则增删改</strong></td><td>每条模式行内编辑（Enter / ✓ 保存，Esc / × 取消，失焦不保存）或删除；每组底部「＋ 添加规则」在原位出现输入行。输入实时校验：空、未闭合括号、结尾反斜杠、组内重复；非法时输入框标红并在下方说明原因，不提交。影响预估随草稿实时重算。界面不显示 YAML 预览。</td><td>全部是草稿；「取消」/ 关闭抽屉丢弃；「复制 YAML」把草稿复制回配置。</td></tr>
+            <tr><td><strong>配置抽屉</strong></td><td>两个开关 + <strong>可编辑的规则列表</strong>（行内增 / 改 / 删、实时校验）+ 按草稿实算的影响预估；<strong>不显示 YAML 预览</strong>。底部为「复制 YAML」「取消」「应用并重新计算」；应用把草稿写入会话配置、重置临时展开、刷新计数与视图。</td><td>草稿不会自动生效；关闭抽屉等同取消；不写仓库文件。</td></tr>
+            <tr><td><strong>孤立项 / 变更页的排除卡片</strong></td><td>点击孤立项打开同类 diff 抽屉，但不选中任何图节点；临时显示被排除的生成文件后自动切到「孤立」页并加「临时」样式与顶栏计数。</td><td>临时显示在规则关闭后自动变为普通孤立项。</td></tr>
+            <tr><td><strong>画布拖拽 / 滚轮 / 按钮</strong></td><td>拖拽平移，滚轮以指针位置为中心缩放（约 45%–175%），点阵背景随变换移动；工具栏缩放、适应、重置。</td><td>拖拽不触发空白关闭；点击空白才关闭抽屉并清高亮。</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>7.3 抽屉：把「图上的判断」落到「代码里的证据」</h3>
+      <p>抽屉是审查者停留最久的地方，信息顺序按「先确认是什么，再看证据，最后看关联」排列：</p>
+      <ul>
+        <li><strong>头部。</strong> 第一行：状态胶囊、文件短路径加行范围、关闭按钮；第二行：所属类型（如「CouponStack 类方法」「非方法变更 · 类型定义」）与方法名；第三行：规范化签名（等宽、可换行）；第四行：统一 diff 行数、可见调用方数量、被排除数量、「调用环成员」等结构徽标。</li>
+        <li><strong>Diff 区。</strong> 标签页与当前视图说明在左，右对齐显示 <code>base a17c2f4 → head 9d81be0</code>（Before/After 各自只显示对应侧）。代码行采用四列栅格「旧行号 / 新行号 / 标记 / 代码」，长行<strong>软换行</strong>而不是横向裁切——审查者不需要在抽屉里再横向滚动；语法着色保持低饱和，新增/删除的整行底色足够浅，不淹没 token。配对行再做 token 级行内差异：整行底色表示行级变化，变化的 token 用深一档底色 + 1px 下边线 + 加粗（<code>&lt;del&gt;</code> / <code>&lt;ins&gt;</code>）叠在其上；未配对、相似度低于 0.5 或整行新增/删除时退化为整行底色，不做跨行猜测。行号、gutter 与 diff 标记不被选中复制。</li>
+        <li><strong>配置抽屉。</strong> 两个规则组各是一张卡片：开关、说明、可编辑的模式列表（行内编辑 / 删除 / 添加）和按草稿实算的影响预估。它不显示 YAML 预览——看到的就是规则本身；需要带走配置时用底部「复制 YAML」。任何修改都是草稿，只有「应用并重新计算」才写入会话并重算，抽屉不会写仓库文件。</li>
+        <li><strong>上下文源码区。</strong> 未变更节点没有 diff，但审查者仍要读它的代码才能理清调用逻辑：抽屉展示该方法的完整源码，只读、带行号、低饱和语法着色、长行软换行，头部标出文件行范围与「未变更 · base 与 head 相同」。它与 Diff 区互斥：<strong>不出现 Unified / Before / After 标签页，不显示 +/− 统计，也不使用增删底色</strong>，避免把「未变更」误读成「新增 / 删除」。源码不进入初始 bundle 载荷，随抽屉打开按需通过 <code>/api/source</code> 从缓存快照读取并校验 <code>fileHash</code>，不读当前工作区。</li>
+        <li><strong>调用关系。</strong> 分「上游调用方（调用此方法）」与「下游被调用（此方法调用）」。行内徽标说明边的新增/删除、置信度与成环；被排除的调用方保留在列表中但划掉并标「已排除」，点击即可临时展开并高亮；入口节点带「入口」徽标。非方法/孤立项在此处说明「不在方法图内」，不假装有调用关系。</li>
+        <li><strong>底部。</strong> 上一条 / 位置 / 下一条；Esc 提示。抽屉内容独立滚动，头部与底部固定。</li>
+      </ul>
+
+      <h3>7.4 状态、空白与例外</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th style="width:148px">状态</th><th>界面行为</th></tr></thead>
+          <tbody>
+            <tr><td><strong>分析中</strong></td><td>侧栏与画布显示骨架屏 + 当前阶段（「读取快照 / 解析 248 个文件 / 解析调用」）；不展示半成品图；超过 2 秒的步骤显示可读阶段文本，不用无限旋转图标假装进度。</td></tr>
+            <tr><td><strong>该范围没有任何代码变更</strong></td><td>画布空状态：「<code>a17c2f4..9d81be0</code> 之间没有可审查的代码变更。」附 base/head 短 SHA 与「检查范围」提示；侧栏不显示无意义的 0 计数徽标。</td></tr>
+            <tr><td><strong>只有孤立/非方法变更</strong></td><td>画布提示「方法图内没有可定位的变更，N 项变更列在「孤立」页」，并提供按钮直接切页；不在画布上伪造节点。</td></tr>
+            <tr><td><strong>全部变更被 asChanged 排除</strong></td><td>画布显示说明与「N 个变更被排除」+「临时显示全部」/「调整排除规则」；不显示普通空状态，避免审查者误以为没有改动。</td></tr>
+            <tr><td><strong>某节点全部上游被 asUpstream 排除</strong></td><td>节点仍作为变更节点显示，标签为边界入口，兜底条强调「上游均被排除」；入口清单不把它列为无调用方的自然入口。</td></tr>
+            <tr><td><strong>仅并集成立的调用环</strong></td><td>使用中性斜体标签「跨快照叠加环」，不占用紫色反递归强调；节点与边状态照常着色。</td></tr>
+            <tr><td><strong>解析诊断</strong></td><td>顶栏出现可点击的诊断徽标（如「3 条解析警告」），展开为列表：文件、类型、原因、受影响范围；诊断不会阻塞审查。</td></tr>
+            <tr><td><strong>节点源码不可用</strong></td><td>上下文节点抽屉的源码区显示「快照中未找到该方法 · <code>fileHash</code> 不匹配或快照已清理」，附诊断编号与重建命令；不回退到当前工作区，不用空白或示意代码充数。头部角色说明与调用关系照常可用。</td></tr>
+            <tr><td><strong>图规模超过预算</strong></td><td>顶部浮动提示：「已折叠 N 个远入口；当前 280 个节点，建议降至 1 跳 / 逐桶展开」；高级选项可提高上限，但不自动丢弃节点。</td></tr>
+            <tr><td><strong>分析与配置错误</strong></td><td>浅克隆缺少 merge-base、工作区外路径、非法 YAML 等给出「出了什么问题 + 可复制命令/行号 + 重试按钮」，不显示堆栈。</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>7.5 可访问性、响应式与文案语气</h3>
+      <div class="cols-2">
+        <div class="card">
+          <h4>可访问性</h4>
+          <ul>
+            <li><strong>不依赖单一颜色：</strong> 状态 = 颜色 + 字形（~ / + / − / ·）+ 边框样式（实线 / 虚线）+ 文本标签；图例重复编码。</li>
+            <li><strong>键盘等价路径：</strong> 画布节点的全部能力都可由侧栏列表 + 关系行完成；节点为原生按钮，Tab 顺序按入口 → 汇合 → 变更 → 孤立泳道分组。</li>
+            <li><strong>抽屉：</strong> 打开时焦点移入关闭按钮，Tab 在抽屉内循环，<code>Esc</code> 关闭并把焦点还给触发元素；标签页使用 <code>role="tablist"</code>。</li>
+            <li><strong>对比度：</strong> 正文与节点名对底色 ≥ 4.5:1；状态徽标文字对徽标底 ≥ 4.5:1；纯装饰的虚线/点线不单独承载信息。</li>
+            <li><strong>动效：</strong> 尊重 <code>prefers-reduced-motion</code>，关闭抽屉滑入、平移缓动与 toast 过渡。</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h4>响应式与文案</h4>
+          <ul>
+            <li><strong>桌面优先：</strong> 主要场景为 ≥ 1280px 的本地浏览器；1024–1279px 压缩侧栏与顶栏元信息、自动隐藏 commit 短 SHA；&lt; 860px 作为只读应急视图，侧栏变为顶部折叠索引，完整审阅建议回到桌面。</li>
+            <li><strong>画布永远可缩放平移：</strong> 抽屉宽度 <code>min(486px, 100% - 24px)</code>，不会把画布挤到不可用；打开抽屉时自动居中选中节点。</li>
+            <li><strong>语气：</strong> 陈述事实与规则，不拟人、不武断。用「匹配 <code>src/test/**</code>」而不是「这是测试所以忽略」；用「推断，1 个候选」而不是「大概是这里」；用「未找到调用方」而不是「死代码」。</li>
+            <li><strong>中文界面 + 英文代码术语：</strong> 标签页保留 <code>Unified / Before / After</code>，与开发者既有心智一致；其余全部中文，文件名与符号保持原文。</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= 08 ================= -->
+    <section id="s8">
+      <div class="sec-head"><span class="sec-num">08</span><h2>视觉系统</h2></div>
+      <p class="lead">视觉概念是「<strong>暖色工程图纸上的信号色</strong>」：界面本身像一张安静的纸，只有变更语义与当前操作使用高信息量的颜色。它要让人愿意长时间盯着读代码，而不是像监控大屏。</p>
+
+      <h3>8.1 颜色令牌</h3>
+      <div class="swatches">
+        <div class="swatch"><div class="sw" style="background:#F4F2EC"></div><b>--paper · #F4F2EC</b><span>画布底色：暖纸色，降低长时阅读疲劳</span></div>
+        <div class="swatch"><div class="sw" style="background:#FCFBF8"></div><b>--surface · #FCFBF8</b><span>卡片、侧栏、抽屉、节点上下文底</span></div>
+        <div class="swatch"><div class="sw" style="background:#1C2029"></div><b>--ink · #1C2029</b><span>正文、标题、主按钮、聚焦环内文字</span></div>
+        <div class="swatch"><div class="sw" style="background:#2557D6"></div><b>--accent · #2557D6</b><span>仅用于交互：选中、路径高亮、临时展开</span></div>
+        <div class="swatch"><div class="sw" style="background:#FFFAF0;border-color:#D9B578"></div><b>修饰 · #A8570A</b><span>修改：节点底 #FFFAF0 / 边框 #D9B578 / 字 #8B4A06</span></div>
+        <div class="swatch"><div class="sw" style="background:#F2FAF5;border-color:#8FBEAA"></div><b>新增 · #1C7C54</b><span>新增节点/边；文本用更深的 #145C3E</span></div>
+        <div class="swatch"><div class="sw" style="background:#FDF3F1;border:1px dashed #D49A91"></div><b>删除 · #B23A2F</b><span>删除节点（虚线边框）与删除边（长虚线）</span></div>
+        <div class="swatch"><div class="sw" style="background:#F3F0FA;border-color:#CEC4E7"></div><b>调用环 · #5B4798</b><span>只给环徽标与环形标签，不覆盖状态色</span></div>
+      </div>
+      <div class="callout plain">
+        <span class="c-tag">规则</span>
+        <div>
+          <p>蓝（accent）只表示「当前交互焦点」，永远不表示变更状态；绿/琥珀/红只表示变更语义，永远不用于普通按钮或链接。任何地方都不使用纯色块承载无文本的状态信息。删除边是<strong>长虚线</strong>（8/5），推断边是<strong>点线</strong>（1.6/5.4），歧义边是点划线并附候选徽标——三种线型在灰度打印下仍可区分。</p>
+        </div>
+      </div>
+
+      <h3>8.2 节点解剖</h3>
+      <div class="figure">
+        <div class="figure-body">
+          <div class="anatomy">
+            <div class="an-card" aria-hidden="true">
+              <div class="an-top"><span class="an-owner">CouponStack</span><span class="tag mod">~ 修改</span></div>
+              <div class="an-name">apply</div>
+              <div class="an-bot"><span>CouponStack.java:42</span><span><i class="plus">+10</i> <i class="minus">−5</i></span></div>
+            </div>
+            <ol class="an-notes">
+              <li><b>1</b><span><strong>顶行：</strong>所属类/模块（10.2px 灰）+ 右上角状态或结构标签。状态只出现在变更节点；入口根用中性「入口」标签，汇合点用「汇合点」，环内未变更节点用紫色「调用环」。</span></li>
+              <li><b>2</b><span><strong>主行：</strong>方法名（等宽 13px / 650），是节点里唯一的大字；统一用 <code>owner</code> 小字 + 方法名，不再把长全名塞进一行导致截断。</span></li>
+              <li><b>3</b><span><strong>底行：</strong>文件短路径 + 行号（等宽 9.8px），右侧为该方法的 +/− 行数；上下文节点没有统计。左侧 3px 状态条与底色只给变更节点。</span></li>
+              <li><b>4</b><span><strong>记忆点：</strong>固定 68px 高、244px 左右的宽度让整图有节拍感；被选中时 2.5px 蓝色外描边 + 6px 柔光环，不改变布局盒模型，避免节点跳动。</span></li>
+            </ol>
+          </div>
+        </div>
+        <div class="figure-cap"><b>图 3 · 变更节点解剖。</b> 节点尺寸在示例中为 244×68；入口节点略窄（218×68），上下文节点为 232–248×68。删除节点用虚线边框 + 方法名贯穿线；临时展开的测试入口换成蓝色虚线边框与「临时展开」标签，形状与真实生产入口明显区分。</div>
+      </div>
+
+      <h3>8.3 边的编码矩阵</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th style="width:92px">维度</th><th style="width:140px">取值</th><th>线型 / 箭头 / 徽标</th><th style="width:160px">说明</th></tr></thead>
+          <tbody>
+            <tr><td rowspan="3"><strong>关系状态</strong></td><td>原有</td><td>中性灰蓝实线 1.55px，灰箭头</td><td>不标文字标签</td></tr>
+            <tr><td>新增</td><td>绿色实线 1.9px，绿箭头，边中标签「+ 新增」</td><td>仅关系 head 独有</td></tr>
+            <tr><td>删除</td><td>红色长虚线 8/5，红箭头，标签「− 已删除」</td><td>箭头仍指向被调用方</td></tr>
+            <tr><td rowspan="3"><strong>置信度</strong></td><td>EXTRACTED</td><td>沿用状态实线 / 虚线</td><td>不增加视觉噪音</td></tr>
+            <tr><td>INFERRED</td><td>点线 1.6/5.4 + 标签「推断」</td><td>仍保留状态颜色</td></tr>
+            <tr><td>AMBIGUOUS</td><td>点划线 + 候选数徽标，多个候选共享 <code>siteId</code></td><td>不选一个「主候选」</td></tr>
+            <tr><td><strong>环</strong></td><td>任意</td><td>边标签加 ↻；同 SCC 区域浮出「↻ 调用环 · N 个方法 · head 存在」胶囊</td><td>不改变状态色</td></tr>
+            <tr><td><strong>高亮</strong></td><td>路径激活</td><td>路径边变蓝 2.6px 实线、蓝箭头；非路径边与节点降至 12–15% 不透明度</td><td>标签同步变蓝或淡出</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h4 style="margin-top:20px">代码差异的编码（与边的编码分开）</h4>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th style="width:104px">层次</th><th style="width:270px">视觉</th><th>规则 / 说明</th></tr></thead>
+          <tbody>
+            <tr><td><strong>行级变化</strong></td><td>整行浅红 / 浅绿底，行号列与 <code>+</code> / <code>−</code> 标记同步染色</td><td>回答「哪几行变了」；整行新增、整行删除、未配对或相似度过低的行只有这一层</td></tr>
+            <tr><td><strong>行内变化</strong></td><td>变化 token 用深一档的红 / 绿底 + 1px 下边线 + 字重 650；删除用 <code>&lt;del&gt;</code>、新增用 <code>&lt;ins&gt;</code></td><td>回答「这一行里哪几个词变了」；仅配对行出现；颜色之外还有下边线与字重两条线索，灰度可辨</td></tr>
+            <tr><td><strong>未变更</strong></td><td>透明底、低饱和语法着色；上下文源码区不使用任何增删底色</td><td>纯空白变化不追加行内标记，只保留整行底色，避免缩进噪音</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>8.4 字体、尺度与动效</h3>
+      <div class="kv">
+        <div>界面字体</div><div><code>Aptos / Segoe UI / PingFang SC / Microsoft YaHei</code> 系统无衬线栈；零外部网络字体，离线可用，中文回退稳定。数字与状态徽标使用等宽体。</div>
+        <div>代码字体</div><div><code>Cascadia Code / JetBrains Mono / SFMono</code> 回退到 <code>Consolas</code>；方法名、文件路径、diff、YAML 一律等宽。</div>
+        <div>字号阶梯</div><div>顶栏标题 16px / 节点方法名 13px（临时入口 11.6px） / 正文与抽屉说明 11–12.5px / 代码 diff 11px / 元信息 9.5–10.5px；抽屉方法名 20px，是打开抽屉后的视觉锚点。</div>
+        <div>间距与圆角</div><div>4px 基准；节点圆角 11px、卡片 10–12px、抽屉 15px、胶囊 999px。8px 网格用于节点坐标与世界坐标，保证缩放后对齐。</div>
+        <div>阴影</div><div>三档：<code>sm</code> 节点与工具栏；<code>md</code> 悬停与 toast；<code>drawer</code> 抽屉的大范围柔和投影。画布本身无卡片阴影，只有点阵。</div>
+        <div>动效</div><div>仅三处：抽屉 280ms 滑入（cubic-bezier(.2,.75,.2,1)）；选节点/重置视图时画布 340ms 平移缩放；toast 180ms 出现。节点悬停只上浮 1px，不做持续脉冲或闪烁。</div>
+      </div>
+
+      <h3>8.5 在原型里走一遍</h3>
+      <ol>
+        <li><strong>默认视图：</strong> 打开 <code>交互原型.html</code>（建议 ≥ 1280px 宽）。四个主入口被折叠为 <code>⋯ 4 个上游入口</code>；旧退款入口 <code>LegacyRefundJob.run</code> 是近入口，完整显示到被删除的 <code>LegacyDiscount.compute</code> 与新增的 <code>LegacyPricingAdapter.quote → CouponStack.apply</code> 推断边。</li>
+        <li><strong>点击 <code>CouponStack.apply</code>：</strong> 抽屉打开，节点自动移到抽屉左侧。Unified 里，行级浅底色之上还有<strong>行内高亮</strong>：<code>coupon</code> / <code>eligible</code> 换成 <code>tier</code> / <code>tiers.ordered()</code> 的词被单独标出；块内未变的 <code>total = total.subtract(discount).max(BigDecimal.ZERO);</code> 只有整行底色。用「下一条」到 <code>mergeTier</code>（整方法新增，无行内标记）再到 <code>calculate</code>（配对行与整行新增并存）；切换 <code>Before</code> / <code>After</code> 看同一份片段如何分别落在旧行与新行上。滚动到「调用关系」看 3 个可见调用方 + 1 个被排除的测试调用方，以及新增下游 <code>mergeTier</code>。</li>
+        <li><strong>回到入口页签，点击 <code>CheckoutController.submit</code>：</strong> 只展开该入口并高亮其完整链路（入口 → 汇合点 → 计算 → 新增 → 环）；被排除测试入口的兜底条随节点一起淡出。</li>
+        <li><strong>点击上下文节点 <code>PricingService.quote</code> 或环内的 <code>CouponStack.revalidate</code>：</strong> 抽屉先说明它的角色（共享汇合点 / 调用环成员），下面直接给出完整只读源码——没有 diff 标签页，也没有 +/− 统计；滚动到「调用关系」可以跳到相邻变更或入口。</li>
+        <li><strong>点击「全部入口」：</strong> 四个入口与共享汇合点同时出现，共享节点只画一次；点击「收起 N 个入口」或「聚焦 2 跳」回到计数桶。</li>
+        <li><strong>点击 <code>apply</code> 下方的「排除 1 个上游 · 展开」：</strong> 左下出现蓝色虚线的测试入口 <code>CouponStackTest</code>，长虚线边沿画布底部与右侧绕到 <code>apply</code>；再点一次收起。打开「排除规则」：没有 YAML 预览，只有两组可编辑的模式列表。试着把 <code>src/test/**</code> 改成 <code>src/test/java/com/acme/checkout/receipt/**</code> 并删除 <code>**/*Test.java</code>，看影响预估从「2 个上游调用方」变成「1 个」；再输入 <code>[abc</code> 看行内校验；按 Enter / Esc 体会保存与取消；点「取消」丢弃草稿，重新打开后规则仍是默认值。也可以直接关闭 <code>asUpstream</code> 或 <code>asChanged</code> 后应用，观察兜底条、测试入口与孤立页的生成文件如何变化。</li>
+        <li><strong>切到「孤立」页签：</strong> 查看 <code>CouponCodeNormalizer.normalizeCouponCode</code>、静态常量与 record 类型定义的 diff；点「变更」页底部的「临时显示」生成文件，它会被放进孤立页并标为临时。</li>
+      </ol>
+    </section>
+
+    <!-- ================= 09 ================= -->
+    <section id="s9">
+      <div class="sec-head"><span class="sec-num">09</span><h2>规模、性能与可靠性</h2></div>
+      <p class="lead">以下数字是设计目标与预算护栏，不是对任意仓库的承诺；实现后应以基准夹具回归并调整常数。</p>
+
+      <h3>9.1 预算与折叠层级</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th style="width:170px">对象</th><th>目标 / 护栏</th><th>策略</th></tr></thead>
+          <tbody>
+            <tr><td><strong>分析规模</strong></td><td>单仓库 ≤ 20k 方法、≤ 150k 调用点；典型 PR（≤ 500 变更文件）目标 15s 内出结果，硬预算 60s 内给出结果或可操作错误。</td><td>按 commit 快照缓存解析结果与双调用图；Worker 并行解析；仅变更文件参与 diff 映射；视图构建在内存中 &lt; 50ms。</td></tr>
+            <tr><td><strong>默认可见图</strong></td><td>目标 ≤ 200 节点 / 400 边；超过 260 节点时提示降 K 或逐桶展开。</td><td>入口折叠（K=2）+ 计数桶；<code>Central</code> 节点保留；所有隐藏入口都能由桶或清单展开。</td></tr>
+            <tr><td><strong>极端单入口链</strong></td><td>单入口独占节点 &gt; 120 时仍可读。</td><td>该入口可整体收起为入口摘要卡；或由用户主动切换 K=1；系统只提示、不自动丢节点。</td></tr>
+            <tr><td><strong>渲染</strong></td><td>≤ 400 个 DOM 节点平移/缩放保持 60fps；布局计算在 Worker 中单次 &lt; 300ms。</td><td>边 SVG、节点 DOM；缩放/平移只改外层 transform，不重排 DOM；分层布局按可见集合哈希缓存。</td></tr>
+            <tr><td><strong>布局稳定性</strong></td><td>同一可见集与状态产生同一坐标；展开一个入口只插入新列/行，不让已有节点大幅漂移。</td><td>入口列为固定槽位顺序；共享节点按深度分列；ELK 固定排序键与 <code>randomSeed</code>；环 SCC 作为刚性块布局后再展开为三角形/环内排布。</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>9.2 缓存、输入与失效</h3>
+      <p>缓存键 <code>inputHash = H(toolVersion, grammarVersions, baseOID, headOID, configHash, adapterOptions)</code>。解析与双调用图可按单 commit OID 缓存（同一 commit 反复出现在不同 PR 中可复用）；并集图与变更对象按 <code>(baseOID, headOID, toolVersion, grammarVersions)</code> 缓存；<code>ViewModel</code> 不落盘，由请求实时计算。缓存目录默认在仓库外或 <code>.git/rgraph-cache</code>，不写入工作树；清理缓存只影响速度，不影响正确性。</p>
+
+      <h3>9.3 失败模式与诊断</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th style="width:172px">场景</th><th>系统行为</th><th style="width:180px">诊断 / 用户动作</th></tr></thead>
+          <tbody>
+            <tr><td>浅克隆缺少 merge-base</td><td>三点 range 无法解析。</td><td>错误说明 + 建议 <code>git fetch --unshallow</code> 或改用两点显式 SHA。</td></tr>
+            <tr><td>单个文件语法错误</td><td>保留可解析子树；方法区间不可靠的文件退出方法匹配，变更仍以孤立/非方法对象保留。</td><td><code>parse-error</code> 诊断带路径与首个错误位置。</td></tr>
+            <tr><td>不支持的扩展名/语言文件</td><td>不做 AST 解析；若文件变更则列为「未解析文件」的孤立非方法对象。</td><td>诊断 <code>unsupported-language</code>，按文件聚合一次。</td></tr>
+            <tr><td>跨模块类未解析</td><td>调用点落入 <code>unresolvedCallSites</code>，不造边。</td><td>诊断带示例调用点与「缺少源码模块 / 少量漏边」提示；不阻断审查。</td></tr>
+            <tr><td>动态调用 / 反射</td><td>记录为未解析或候选；不静默连到某个实现。</td><td>方法抽屉的调用关系区提供「可能存在未解析的动态调用」提示入口。</td></tr>
+            <tr><td>快照 worktree 缺失或 fileHash 不匹配</td><td>上下文节点的只读源码无法校验，不展示可能过期的代码。</td><td>诊断 <code>source-unavailable</code>；抽屉源码区显示错误与重建命令，调用关系仍可用。</td></tr>
+            <tr><td>配置非法</td><td>视图构建前失败，不影响已缓存的分析结果。</td><td>YAML 行号 + 期望值 + 指向配置抽屉。</td></tr>
+            <tr><td>超大文件 / 生成代码</td><td>分析仍可完成；建议用 <code>asChanged</code> 排除并缓存。</td><td>若单文件 &gt; 2MB 或方法数异常高，给出潜在生成文件诊断。</td></tr>
+            <tr><td>布局 Worker 超时</td><td>回退到内置的简化分层布局（同排序键），仍保持确定性。</td><td>非阻断提示；不退回力导向。</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ================= 10 ================= -->
+    <section id="s10">
+      <div class="sec-head"><span class="sec-num">10</span><h2>实施计划与验收</h2></div>
+      <p class="lead">在原稿五个阶段前补一个很薄的阶段 0，把数据契约与夹具先固定下来；否则前端、算法和排除规则会各自长出一套「差不多」的语义。每个阶段都有可执行的退出标准，而不是以「开发完成」为完成。</p>
+
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th style="width:74px">阶段</th><th style="width:160px">主题</th><th>交付物</th><th style="width:200px">退出标准</th></tr></thead>
+          <tbody>
+            <tr><td><strong>0</strong></td><td>契约与夹具</td><td><code>schemaVersion 1</code> 的 JSON Schema、canonical 序列化器与排序规则；CLI 骨架；3 个手写 Java 夹具仓库（直调 / 共享汇合、环、测试与生成文件排除）；golden bundle 测试框架。</td><td>同一夹具两次运行产出逐字节相同 JSON；schema 校验通过；所有排序键有单测。</td></tr>
+            <tr><td><strong>1</strong></td><td>解析与双快照调用图</td><td>Git 快照适配器；Java language adapter（tree-sitter-java）；方法切分、跨快照匹配（含重载、构造器与签名变更规则）；diff 映射；同类 / 静态 / 包与 import、<code>this</code> / <code>super</code>、<code>new</code>、声明类型与继承链、接口派发、方法引用的解析；<code>INFERRED</code> / <code>AMBIGUOUS</code> 通道与诊断；双调用图输出。</td><td>夹具中变更方法集合与人工标注 100% 一致；所有同类 / 静态 / 声明类型可见调用点均为 <code>EXTRACTED</code> 且指向正确；重载、接口多实现与外部库调用按规则归类；未解析调用点可枚举；树语法错误夹具不崩溃并给出诊断。</td></tr>
+            <tr><td><strong>2</strong></td><td>并集图与状态</td><td>并集图构建、节点四态/边三态、<code>C_main</code>/<code>C_iso</code> 判定、反向闭包、诱导边、自然根与根 SCC 虚拟入口组、共享节点去重、真实环 vs 叠加环标记。</td><td>第 05.3 节算法不变量全部有属性测试：每个可见节点可反向到达变更或自身为变更；无「仅下游」新增节点；孤立判定与手算一致；展开全部入口后严格还原 <code>V₀/E₀</code>；自环与环入口行为正确。</td></tr>
+            <tr><td><strong>3</strong></td><td>排除配置与兜底</td><td><code>.review-graph.yml</code> schema/解析/校验；<code>asUpstream</code>/<code>asChanged</code> 分层生效；<code>configHash</code>；边界计数、全部上游被排除识别；会话级临时展开；被排除变更对象的临时显示；规则命中回显。</td><td>第 06 节场景矩阵逐条通过；边界计数等于 U 上被移除的直接调用方数；临时展开不修改配置且应用配置后重置；关闭规则后对应对象以普通样式出现。</td></tr>
+            <tr><td><strong>4</strong></td><td>视图与交互</td><td>Web UI：三页签侧栏、调用图画布（状态样式、环、汇合、标签）、入口折叠与桶展开、路径高亮、Diff 抽屉（Unified/Before/After、token 级行内差异、关系列表、上一条下一条）、配置抽屉（规则增删改与行内校验、影响预估、复制 YAML）、孤立页与排除卡片、诊断与空/错状态。</td><td>原型中列出的 12 类交互在真实数据上通过 Playwright 回归；抽屉打开时选中节点不被遮挡；键盘可完成「选变更看 diff / 选入口看路径」两条主路径；颜色非唯一编码；无未处理的控制台错误。</td></tr>
+            <tr><td><strong>5</strong></td><td>规模、打磨与发布</td><td>Worker 布局与缓存；超预算提示与 K 调整；<code>AMBIGUOUS</code> 候选聚合视觉；多语言 adapter 接口文档；示例仓库、用户手册、CI 使用例；性能基准夹具。</td><td>基准仓库达到第 09 节预算或给出明确调整记录；两种新增语言只需实现 adapter 不改图/视图；README 能让新用户在 10 分钟内跑通一个示例 PR。</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>测试矩阵（按层）</h3>
+      <div class="cols-2">
+        <div class="card">
+          <h4>核心：单测 + 属性测试 + golden</h4>
+          <ul>
+            <li><strong>Matcher：</strong> 参数增删、返回类型变化、重载（参数个数 / 类型序列 / 可变参数）、显式构造器与紧凑构造器、record 组件变化、注解或 <code>throws</code> 子句变化、文件重命名、重命名未检测；断言不把参数变化误报为删+增。</li>
+            <li><strong>Resolver：</strong> 同包与 import、静态导入、<code>this</code> / <code>super</code>、<code>new</code>、声明类型与继承链、接口单实现 / 多实现歧义、方法引用、lambda 回调、注册表推断、反射与 <code>var</code> 未解析、JDK / 依赖库调用不建边、字段初始化器诊断。</li>
+            <li><strong>DiffMapper：</strong> 一个 hunk 跨两个方法、签名变更、仅顶层变更、仅类型变更、删除整个文件。</li>
+            <li><strong>ViewBuilder：</strong> 随机生成的小型有向图性质测试——展开全部桶等价于未折叠图；桶计数与 <code>First(g)</code> 定义一致；孤立节点永不出现在 <code>R</code>；重复执行结果一致。</li>
+            <li><strong>Determinism：</strong> 打乱文件处理顺序、随机种子与 TZ 后 canonical JSON 不变。</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h4>界面与端到端</h4>
+          <ul>
+            <li><strong>Playwright：</strong> 节点点击 → 抽屉与选中态；Unified/Before/After 切换与行内差异（配对行有高亮、整行新增无行内标记、Before/After 复用同一片段）；上一条/下一条与首尾禁用；上下文节点抽屉展示只读源码且无 diff 标签页与统计；入口点击高亮与清除；计数桶展开/收起；单个入口展开只减一个计数；边界条临时展开/收起；配置两个开关的四种组合；配置规则新增 / 编辑 / 删除、非法输入的报错与不提交、Esc 只取消编辑、取消后草稿丢弃、应用后入口数与兜底条随模式变化、界面无 YAML 预览；生成文件临时显示/收起；重置；Esc 与空白关闭；滚轮缩放与适应画布。</li>
+            <li><strong>可访问性 smoke：</strong> 仅键盘完成主流程；焦点不被抽屉卸载丢失；装饰性 SVG 设 <code>aria-hidden</code>；图例与状态有文本等价物。</li>
+            <li><strong>视觉基线：</strong> 1440×900 与 1280×800 两档截图；检查标签碰撞、节点被抽屉遮挡、桶与提示条越界。</li>
+            <li><strong>性能断言：</strong> 合成 100 / 200 / 300 节点视图的布局与渲染时间；超预算提示触发阈值。</li>
+          </ul>
+        </div>
+      </div>
+
+      <h3>风险登记册（更新版）</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th style="width:146px">风险</th><th>表现</th><th>应对与边界</th></tr></thead>
+          <tbody>
+            <tr><td><strong>解析漏边/错边</strong></td><td>动态分发、依赖注入、接口多实现导致边缺失或不确定。</td><td>置信度三档 + 证据 + 未解析诊断；候选全保留；在文档与抽屉中明示局限，不假装完备。</td></tr>
+            <tr><td><strong>大 PR 图膨胀</strong></td><td>核心方法被几十个入口调用，画布不可读。</td><td>入口桶折叠 + 预算提示 + 逐桶展开；单入口链过长时可整体折叠为摘要卡；永不静默丢节点。</td></tr>
+            <tr><td><strong>排除遮蔽真相</strong></td><td>上游全被排除，节点看似孤立/无调用。</td><td>边界入口状态 + 兜底条 + 临时展开 + 顶栏排除计数；入口判定始终基于完整并集图。</td></tr>
+            <tr><td><strong>方法匹配错误</strong></td><td>重构或移动文件导致删/增爆炸，误导读图。</td><td>清晰的身份与重载规则；不做模糊猜测；显示删+增并在文档中建议用提交拆分或后续匹配扩展；方法计数与行号错误进入诊断。</td></tr>
+            <tr><td><strong>并集环误报</strong></td><td>跨快照叠加产生环，被误认为递归风险。</td><td>分离 <code>inBase/inHead/unionOnly</code>；仅真实存在的环使用「调用环」强调，叠加环用中性标注。</td></tr>
+            <tr><td><strong>布局抖动</strong></td><td>展开一个入口导致整图重排，审查者失去空间记忆。</td><td>确定性分层布局 + 固定入口槽位 + 共享节点按深度分列；布局缓存；禁止力导向。</td></tr>
+            <tr><td><strong>视图状态泄漏进配置</strong></td><td>临时展开改了 YAML，CI 结果与本地不一致。</td><td>配置草稿只在「应用」时进入会话配置；临时展开永远在 session 中；配置文件是唯一持久来源。</td></tr>
+            <tr><td><strong>UI 信息过载</strong></td><td>边标签、徽标、计数桶同时出现，画布变成仪表盘。</td><td>只为增删/推断/临时/环加标签；上下文节点不显示统计；图例常驻；主色只保留给交互焦点与三种变更语义。</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>假设与待确认事项</h3>
+      <ul>
+        <li><strong>目标语言与实现语言：</strong> <strong>目标语言是 Java</strong>（v1 的 <code>LanguageAdapter</code> 只实现 Java，示例仓库、夹具与排除规则模板都按 Java 组织）；<strong>实现语言是 TypeScript</strong>（CLI、核心包、Web UI 同一门语言）。若要分析 Kotlin 或 Python，只需新增 language adapter 与对应的名字解析规则，图模型、数据契约、排除规范与界面不需要改。</li>
+        <li><strong>Java 解析的边界：</strong> 不运行 Maven / Gradle、不编译、不读 classpath / 字节码，因此只覆盖仓库内 <code>.java</code> 源码：JDK 与依赖库调用不建边；Lombok 等注解处理器生成的方法不是节点；反射、动态代理与 <code>ServiceLoader</code> 只记诊断。若目标仓库有源码外的实现（如运行时 SPI 实现类），应在仓库中以源码形式提供或接受「可能漏边」的已知局限。</li>
+        <li><strong>入口证据增强：</strong> v1 严格遵守「不预设入口类型」，界面只显示入口与调用方数量。若后续希望显示「HTTP handler / CLI / 队列消费者」等副标签，应作为独立的证据适配器（读取路由表或清单）附加到节点，不得改变入口判定本身。</li>
+        <li><strong>配置编辑的持久化：</strong> 配置抽屉支持规则增删改、行内校验与影响预估，不显示 YAML 预览，也不写仓库文件（保持只读仓库）；「应用」只作用于当前会话，持久化通过「复制 YAML」贴回 <code>.review-graph.yml</code> 或由编辑器完成。若后续要提供一键写回，应作为显式动作并带文件 diff 确认。</li>
+        <li><strong>布局服务：</strong> 原型用固定坐标保证示例可复现；正式版应引入 ELK.js 或等价确定性分层布局，并把「展开全部还原图」与「同可见集同坐标」作为验收条件。</li>
+        <li><strong>非方法变更的粒度：</strong> v1 以「文件 + 连续变更片段 + 相邻顶层符号名（可识别时）」为对象；若变更片段横跨多个配置项，允许一个对象内包含多段 diff，不强行按语义拆分。</li>
+      </ul>
+
+      <div class="callout">
+        <span class="c-tag">一句话总结</span>
+        <div>
+          <p>先固定「图是什么」与「不显示什么由谁决定」，再让界面只做三件事：把入口链路画清楚，把折叠与排除说诚实，把方法级证据放在一次点击之外。</p>
+        </div>
+      </div>
+    </section>
+
+    <footer class="doc-foot">
+      <span>循迹 / Callgraph Review · 设计方案 v1.2 · 2026-12-19</span>
+      <span>配套原型：<code>交互原型.html</code>（固定示例数据，自包含离线可开）</span>
+    </footer>
+  </main>
+</div>
+
+<script>
+(function () {
+  var progress = document.getElementById('progress');
+  var links = Array.prototype.slice.call(document.querySelectorAll('.toc a'));
+  var sections = links.map(function (a) { return document.querySelector(a.getAttribute('href')); }).filter(Boolean);
+  function onScroll() {
+    var doc = document.documentElement;
+    var max = doc.scrollHeight - window.innerHeight;
+    var pct = max > 0 ? Math.min(100, Math.max(0, window.scrollY / max * 100)) : 0;
+    progress.style.width = pct + '%';
+    var idx = 0;
+    for (var i = 0; i < sections.length; i++) {
+      if (sections[i].getBoundingClientRect().top <= 140) idx = i;
+    }
+    links.forEach(function (a, i) { a.classList.toggle('active', i === idx); });
+  }
+  window.addEventListener('scroll', onScroll, { passive: true });
+  window.addEventListener('resize', onScroll);
+  onScroll();
+
+  // 窄视口下示意图横向滚动时给出可见提示，宽屏自动隐藏
+  function syncFigHint() {
+    Array.prototype.forEach.call(document.querySelectorAll('.fig-scroll'), function (fs) {
+      var hint = fs.parentNode.querySelector('.fig-hint');
+      if (hint) hint.hidden = fs.scrollWidth <= fs.clientWidth + 2;
+    });
+  }
+  window.addEventListener('resize', syncFigHint);
+  window.addEventListener('load', syncFigHint);
+  syncFigHint();
+})();
+</script>
+</body>
+</html>
