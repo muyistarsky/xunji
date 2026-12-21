@@ -341,75 +341,431 @@ export function computeLayout(vm: ViewModel): GraphLayout {
     });
   }
 
-  /* --- 边路由 --- */
+  /* --- 边路由：正交折线 + 端口分散 + 重合避让 --- */
+  type Pt = { x: number; y: number };
+  interface RouteSeg {
+    h: boolean;
+    c: number;
+    a: number;
+    b: number;
+  }
+
+  const cleanPts = (input: Pt[]): Pt[] => {
+    const pts: Pt[] = [];
+    for (const raw of input) {
+      const p = { x: Math.round(raw.x), y: Math.round(raw.y) };
+      const last = pts[pts.length - 1];
+      if (last && last.x === p.x && last.y === p.y) continue;
+      pts.push(p);
+    }
+    const out: Pt[] = [];
+    for (const p of pts) {
+      while (out.length >= 2) {
+        const a = out[out.length - 2];
+        const b = out[out.length - 1];
+        const sameX = a.x === b.x && b.x === p.x;
+        const sameY = a.y === b.y && b.y === p.y;
+        if (sameX || sameY) out.pop();
+        else break;
+      }
+      out.push(p);
+    }
+    return out;
+  };
+
+  const toSegs = (pts: Pt[]): RouteSeg[] => {
+    const out: RouteSeg[] = [];
+    for (let i = 1; i < pts.length; i++) {
+      const p = pts[i - 1];
+      const q = pts[i];
+      const dx = Math.abs(p.x - q.x);
+      const dy = Math.abs(p.y - q.y);
+      if (dx === 0 && dy === 0) continue;
+      if (dx >= dy) out.push({ h: true, c: p.y, a: Math.min(p.x, q.x), b: Math.max(p.x, q.x) });
+      else out.push({ h: false, c: p.x, a: Math.min(p.y, q.y), b: Math.max(p.y, q.y) });
+    }
+    return out;
+  };
+
+  const toD = (pts: Pt[]): string => {
+    let d = `M ${pts[0].x} ${pts[0].y}`;
+    for (let i = 1; i < pts.length; i++) {
+      const prev = pts[i - 1];
+      const p = pts[i];
+      if (p.y === prev.y) d += ` H ${p.x}`;
+      else d += ` V ${p.y}`;
+    }
+    return d;
+  };
+
+  const occupied: RouteSeg[] = [];
+  interface Obstacle {
+    key: string;
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+  }
+  const obstacles: Obstacle[] = [...nodes.values()].map((n) => ({
+    key: `n:${n.id}`,
+    x: n.x,
+    y: n.y,
+    w: n.w,
+    h: n.h,
+  }));
+  for (const pb of buckets) {
+    obstacles.push({
+      key: `b:${pb.bucket.targetNodeId}`,
+      x: pb.x,
+      y: pb.y,
+      w: pb.w,
+      h: pb.h,
+    });
+  }
+
+  const overlapScore = (segs: RouteSeg[]): number => {
+    let score = 0;
+    for (const s of segs) {
+      for (const o of occupied) {
+        if (s.h !== o.h) continue;
+        if (Math.abs(s.c - o.c) > 0.5) continue;
+        const ov = Math.min(s.b, o.b) - Math.max(s.a, o.a);
+        if (ov > 0.5) score += ov;
+      }
+    }
+    return score;
+  };
+
+  /* 穿过其他节点 / 折叠桶的线段给极高惩罚，优先选择绕开节点的候选路线 */
+  const obstaclePenalty = (segs: RouteSeg[], excludeKeys: string[]): number => {
+    let penalty = 0;
+    for (const s of segs) {
+      for (const box of obstacles) {
+        if (excludeKeys.includes(box.key)) continue;
+        const bx1 = box.x + 2;
+        const bx2 = box.x + box.w - 2;
+        const by1 = box.y + 2;
+        const by2 = box.y + box.h - 2;
+        if (s.h) {
+          if (s.c <= by1 || s.c >= by2) continue;
+          const ov = Math.min(s.b, bx2) - Math.max(s.a, bx1);
+          if (ov > 0.5) penalty += 1000 + ov * 20;
+        } else {
+          if (s.c <= bx1 || s.c >= bx2) continue;
+          const ov = Math.min(s.b, by2) - Math.max(s.a, by1);
+          if (ov > 0.5) penalty += 1000 + ov * 20;
+        }
+      }
+    }
+    return penalty;
+  };
+
+  const pickRoute = (candidates: Pt[][], excludeKeys: string[]): { pts: Pt[]; d: string } => {
+    let best = candidates[0];
+    let bestScore = Number.POSITIVE_INFINITY;
+    for (const pts of candidates) {
+      const segs = toSegs(pts);
+      const score = overlapScore(segs) + obstaclePenalty(segs, excludeKeys);
+      if (score === 0) {
+        best = pts;
+        break;
+      }
+      if (score < bestScore) {
+        best = pts;
+        bestScore = score;
+      }
+    }
+    occupied.push(...toSegs(best));
+    return { pts: best, d: toD(best) };
+  };
+
+  /** 列间通道中心 x（第 g 列与第 g+1 列之间）。 */
+  const gapCenterX = (g: number): number => ORIGIN_X + g * COL_STEP + NODE_W + 26;
+
+  const forwardCandidates = (
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    fromLayer: number,
+    toLayer: number,
+    fromRow: number,
+    toRow: number,
+  ): Pt[][] => {
+    const cands: Pt[][] = [];
+    const gaps: number[] = [];
+    if (toLayer > fromLayer) {
+      // 优先贴近目标列：跨层边先走到目标前一列再折，避免横穿中间列节点
+      for (let g = toLayer - 1; g >= fromLayer; g--) gaps.push(g);
+    } else {
+      gaps.push(Math.max(0, fromLayer));
+    }
+    const offs = [0, -6, 6, -12, 12, -18, 18, -22, 22];
+    for (const g of gaps) {
+      const center = gapCenterX(g);
+      for (const off of offs) {
+        const cx = center + off;
+        cands.push(cleanPts([{ x: x1, y: y1 }, { x: cx, y: y1 }, { x: cx, y: y2 }, { x: x2, y: y2 }]));
+      }
+    }
+    // 行间通道绕行：源侧列间通道下/上到行间空白带，横跨中间列后再折入目标
+    const laneRows: number[] = [];
+    const rLo = Math.max(0, Math.min(fromRow, toRow) - 1);
+    const rHi = Math.max(fromRow, toRow);
+    for (let r = rLo; r <= rHi; r++) laneRows.push(r);
+    const laneYs = laneRows.map((r) => ORIGIN_Y + r * ROW_STEP + NODE_H + 32);
+    const laneOffs = [0, -8, 8, -16, 16];
+    const c1Base = gapCenterX(Math.max(0, Math.min(fromLayer, toLayer - 1)));
+    const c2Base = gapCenterX(Math.max(0, toLayer - 1));
+    for (const laneY of laneYs) {
+      for (const o1 of laneOffs) {
+        for (const o2 of laneOffs) {
+          const c1 = c1Base + o1;
+          const c2 = c2Base + o2;
+          if (c1 === c2) continue;
+          cands.push(
+            cleanPts([
+              { x: x1, y: y1 },
+              { x: c1, y: y1 },
+              { x: c1, y: laneY },
+              { x: c2, y: laneY },
+              { x: c2, y: y2 },
+              { x: x2, y: y2 },
+            ]),
+          );
+        }
+      }
+    }
+    // 同通道局部绕行：在列间通道用两条相邻竖线绕开已有水平线（同高直连冲突时必需）
+    const laneDeltas = [10, -10, 18, -18, 26, -26, 34, -34];
+    for (const g of gaps) {
+      const center = gapCenterX(g);
+      const pairs: [number, number][] = [
+        [center - 8, center + 8],
+        [center + 8, center - 8],
+      ];
+      for (const [c1, c2] of pairs) {
+        for (const dy of laneDeltas) {
+          const laneY = Math.round(y1 + dy);
+          cands.push(
+            cleanPts([
+              { x: x1, y: y1 },
+              { x: c1, y: y1 },
+              { x: c1, y: laneY },
+              { x: c2, y: laneY },
+              { x: c2, y: y2 },
+              { x: x2, y: y2 },
+            ]),
+          );
+        }
+      }
+    }
+    return cands;
+  };
+
+  const sameLayerCandidates = (x1: number, y1: number, x2: number, y2: number, downward: boolean): Pt[][] => {
+    const cands: Pt[][] = [];
+    const lo = Math.min(y1, y2);
+    const hi = Math.max(y1, y2);
+    const base = Math.round((y1 + y2) / 2);
+    for (const d of [0, -6, 6, -12, 12, -18, 18, -24, 24, -30, 30]) {
+      const my = base + d;
+      if (my <= lo + 5 || my >= hi - 5) continue;
+      cands.push(cleanPts([{ x: x1, y: y1 }, { x: x1, y: my }, { x: x2, y: my }, { x: x2, y: y2 }]));
+    }
+    const yStart = y1 + (downward ? 5 : -5);
+    const yEnd = y2 + (downward ? -5 : 5);
+    for (const dx of [12, -12, 20, -20, 28, -28]) {
+      const lx = x1 + dx;
+      cands.push(
+        cleanPts([
+          { x: x1, y: y1 },
+          { x: x1, y: yStart },
+          { x: lx, y: yStart },
+          { x: lx, y: yEnd },
+          { x: x2, y: yEnd },
+          { x: x2, y: y2 },
+        ]),
+      );
+    }
+    if (cands.length === 0) cands.push(cleanPts([{ x: x1, y: y1 }, { x: x2, y: y2 }]));
+    return cands;
+  };
+
+  const backCandidates = (
+    a: PlacedNode,
+    b: PlacedNode,
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+  ): Pt[][] => {
+    const base = Math.round(Math.max(y1, b.y + b.h) + 42);
+    const cands: Pt[][] = [];
+    const yGapT = b.y + b.h + 24;
+    const yGapS = y1 + 10;
+    const srcSides = [a.x + a.w + 8, a.x - 8];
+    const dstSides = [b.x + b.w + 8, b.x - 8];
+    for (let k = 0; k < 24; k++) {
+      const by = base + k * 8;
+      if (Math.abs(x1 - x2) >= 1) {
+        cands.push(cleanPts([{ x: x1, y: y1 }, { x: x1, y: by }, { x: x2, y: by }, { x: x2, y: y2 }]));
+      }
+      // 源侧先下到行间通道，再经列间通道绕行，避开源列下方的节点
+      for (const sx of srcSides) {
+        cands.push(
+          cleanPts([
+            { x: x1, y: y1 },
+            { x: x1, y: yGapS },
+            { x: sx, y: yGapS },
+            { x: sx, y: by },
+            { x: x2, y: by },
+            { x: x2, y: y2 },
+          ]),
+        );
+        // 目标侧同样从下方行间通道折回底部端口，避开目标列下方的节点
+        for (const tx of dstSides) {
+          cands.push(
+            cleanPts([
+              { x: x1, y: y1 },
+              { x: x1, y: yGapS },
+              { x: sx, y: yGapS },
+              { x: sx, y: by },
+              { x: tx, y: by },
+              { x: tx, y: yGapT },
+              { x: x2, y: yGapT },
+              { x: x2, y: y2 },
+            ]),
+          );
+        }
+      }
+    }
+    return cands;
+  };
+
+  const selfCandidates = (x: number, py: number): Pt[][] =>
+    [26, 34, 42, 50].map((out) =>
+      cleanPts([
+        { x, y: py - 8 },
+        { x: x + out, y: py - 8 },
+        { x: x + out, y: py + 8 },
+        { x: x + 3, y: py + 8 },
+      ]),
+    );
+
+  /* 端口分配：同一节点同一侧的多条边分散到不同锚点，避免出/入段重合 */
+  type EdgeKind = 'self' | 'forward' | 'down' | 'up' | 'back';
+  type PortSide = 'left' | 'right' | 'top' | 'bottom';
+  const edgeKind = new Map<string, EdgeKind>();
+  const portGroups = new Map<string, string[]>();
+  const addPort = (nodeId: string, side: PortSide, edgeId: string): void => {
+    const key = `${nodeId}:${side}`;
+    const arr = portGroups.get(key);
+    if (arr) arr.push(edgeId);
+    else portGroups.set(key, [edgeId]);
+  };
+  for (const e of vm.edges) {
+    const a = nodes.get(e.from);
+    const b = nodes.get(e.to);
+    if (!a || !b) continue;
+    if (a.id === b.id) {
+      edgeKind.set(e.id, 'self');
+      addPort(a.id, 'right', e.id);
+    } else if (b.layer > a.layer) {
+      edgeKind.set(e.id, 'forward');
+      addPort(a.id, 'right', e.id);
+      addPort(b.id, 'left', e.id);
+    } else if (b.layer === a.layer) {
+      if (b.row > a.row) {
+        edgeKind.set(e.id, 'down');
+        addPort(a.id, 'bottom', e.id);
+        addPort(b.id, 'top', e.id);
+      } else {
+        edgeKind.set(e.id, 'up');
+        addPort(a.id, 'top', e.id);
+        addPort(b.id, 'bottom', e.id);
+      }
+    } else {
+      edgeKind.set(e.id, 'back');
+      addPort(a.id, 'bottom', e.id);
+      addPort(b.id, 'bottom', e.id);
+    }
+  }
+  for (const list of portGroups.values()) list.sort();
+
+  const portOff = (nodeId: string, side: PortSide, edgeId: string): number => {
+    const list = portGroups.get(`${nodeId}:${side}`) ?? [edgeId];
+    const n = list.length;
+    if (n <= 1) return 0;
+    const idx = Math.max(0, list.indexOf(edgeId));
+    const vertical = side === 'left' || side === 'right';
+    const maxSpread = vertical ? 24 : 90;
+    const cap = vertical ? 10 : 22;
+    const step = Math.min(cap, Math.floor((2 * maxSpread) / (n - 1)));
+    return Math.round(-((n - 1) * step) / 2 + idx * step);
+  };
+
+  let routeMaxY = 0;
+  const noteMaxY = (pts: Pt[]): void => {
+    for (const p of pts) routeMaxY = Math.max(routeMaxY, p.y + 14);
+  };
+
+  /* --- 折叠桶连线：先路由，让普通边避开桶线 --- */
+  const bucketRoutes = new Map<string, string>();
+  const usedLeftYs = new Map<string, Set<number>>();
+  for (const e of vm.edges) {
+    const a = nodes.get(e.from);
+    const b = nodes.get(e.to);
+    if (!a || !b || a.id === b.id || b.layer <= a.layer) continue;
+    const y = Math.round(b.y + b.h / 2 + portOff(b.id, 'left', e.id));
+    let set = usedLeftYs.get(b.id);
+    if (!set) {
+      set = new Set<number>();
+      usedLeftYs.set(b.id, set);
+    }
+    set.add(y);
+  }
+  for (const pb of buckets) {
+    const t = nodes.get(pb.bucket.targetNodeId);
+    if (!t) continue;
+    const used = usedLeftYs.get(t.id) ?? new Set<number>();
+    const centerY = t.y + t.h / 2;
+    let off = 0;
+    for (const cand of [0, 8, -8, 16, -16, 22, -22]) {
+      if (!used.has(Math.round(centerY + cand))) {
+        off = cand;
+        break;
+      }
+    }
+    const x1 = pb.x + pb.w;
+    const y1 = pb.y + pb.h / 2;
+    const x2 = t.x - 3;
+    const y2 = Math.round(centerY + off);
+    const r = pickRoute(forwardCandidates(x1, y1, x2, y2, pb.layer, t.layer, pb.row, t.row), [
+      `b:${pb.bucket.targetNodeId}`,
+      `n:${t.id}`,
+    ]);
+    bucketRoutes.set(pb.bucket.targetNodeId, r.d);
+    noteMaxY(r.pts);
+  }
+
+  /* --- 边路由（避让已占用线段） --- */
   const edgeRoutes = new Map<string, string>();
   const edgeLabels: EdgeLabel[] = [];
-  let extraBottom = 0;
 
-  /* 正交折线路由：所有连线横平竖直，拐点落在列间 / 行间通道 */
-  const routeFor = (a: PlacedNode, b: PlacedNode): { d: string; lx: number; ly: number } => {
-    const acy = a.y + a.h / 2;
-    const bcy = b.y + b.h / 2;
-    if (a.id === b.id) {
-      const x = a.x + a.w;
-      const d = `M ${x} ${acy - 10} H ${x + 26} V ${acy + 10} H ${x + 3}`;
-      return { d, lx: x + 46, ly: acy };
-    }
-    if (b.layer > a.layer) {
-      const x1 = a.x + a.w;
-      const y1 = acy;
-      const x2 = b.x - 3;
-      const y2 = bcy;
-      if (Math.abs(y1 - y2) < 0.5) {
-        return { d: `M ${x1} ${y1} H ${x2}`, lx: (x1 + x2) / 2, ly: y1 - 11 };
+  const anchorFor = (pts: Pt[]): { lx: number; ly: number } => {
+    const segs = toSegs(pts);
+    let best = segs[0];
+    let bestLen = -1;
+    for (const s of segs) {
+      const len = s.b - s.a;
+      if (len > bestLen) {
+        best = s;
+        bestLen = len;
       }
-      const midX = Math.round(x1 + (x2 - x1) / 2);
-      return {
-        d: `M ${x1} ${y1} H ${midX} V ${y2} H ${x2}`,
-        lx: midX,
-        ly: (y1 + y2) / 2,
-      };
     }
-    if (b.layer === a.layer) {
-      const x1 = a.x + a.w / 2;
-      const x2 = b.x + b.w / 2;
-      if (b.row > a.row) {
-        const y1 = a.y + a.h;
-        const y2 = b.y - 3;
-        if (Math.abs(x1 - x2) < 0.5) {
-          return { d: `M ${x1} ${y1} V ${y2}`, lx: x1 + 26, ly: (y1 + y2) / 2 };
-        }
-        const midY = Math.round(y1 + (y2 - y1) / 2);
-        return {
-          d: `M ${x1} ${y1} V ${midY} H ${x2} V ${y2}`,
-          lx: (x1 + x2) / 2,
-          ly: midY - 10,
-        };
-      }
-      const y1 = a.y;
-      const y2 = b.y + b.h + 3;
-      if (Math.abs(x1 - x2) < 0.5) {
-        return { d: `M ${x1} ${y1} V ${y2}`, lx: x1 + 26, ly: (y1 + y2) / 2 };
-      }
-      const midY = Math.round(y1 + (y2 - y1) / 2);
-      return {
-        d: `M ${x1} ${y1} V ${midY} H ${x2} V ${y2}`,
-        lx: (x1 + x2) / 2,
-        ly: midY - 10,
-      };
-    }
-    // 回边：从下方通道折线绕回目标底部
-    const x1 = a.x + a.w / 2;
-    const y1 = a.y + a.h;
-    const x2 = b.x + b.w / 2;
-    const y2 = b.y + b.h + 3;
-    const bulge = Math.round(Math.max(y1, b.y + b.h) + 42);
-    extraBottom = Math.max(extraBottom, bulge + 14);
-    return {
-      d: `M ${x1} ${y1} V ${bulge} H ${x2} V ${y2}`,
-      lx: (x1 + x2) / 2,
-      ly: bulge - 10,
-    };
+    if (best.h) return { lx: Math.round((best.a + best.b) / 2), ly: best.c - 10 };
+    return { lx: best.c, ly: Math.round((best.a + best.b) / 2) };
   };
 
   const labelForEdge = (
@@ -443,26 +799,34 @@ export function computeLayout(vm: ViewModel): GraphLayout {
     const a = nodes.get(e.from);
     const b = nodes.get(e.to);
     if (!a || !b) continue;
-    const r = routeFor(a, b);
-    edgeRoutes.set(e.id, r.d);
-    const lab = labelForEdge(e, r);
-    if (lab) edgeLabels.push({ edgeId: e.id, ...lab });
-  }
-
-  const bucketRoutes = new Map<string, string>();
-  for (const pb of buckets) {
-    const t = nodes.get(pb.bucket.targetNodeId);
-    if (!t) continue;
-    const x1 = pb.x + pb.w;
-    const y1 = pb.y + pb.h / 2;
-    const x2 = t.x - 3;
-    const y2 = t.y + t.h / 2;
-    if (Math.abs(y1 - y2) < 0.5) {
-      bucketRoutes.set(pb.bucket.targetNodeId, `M ${x1} ${y1} H ${x2}`);
+    const kind = edgeKind.get(e.id) ?? (a.id === b.id ? 'self' : 'forward');
+    let cands: Pt[][];
+    if (kind === 'self') {
+      const x = a.x + a.w;
+      const py = Math.round(a.y + a.h / 2 + portOff(a.id, 'right', e.id));
+      cands = selfCandidates(x, py);
+    } else if (kind === 'forward') {
+      const y1 = Math.round(a.y + a.h / 2 + portOff(a.id, 'right', e.id));
+      const y2 = Math.round(b.y + b.h / 2 + portOff(b.id, 'left', e.id));
+      cands = forwardCandidates(a.x + a.w, y1, b.x - 3, y2, a.layer, b.layer, a.row, b.row);
+    } else if (kind === 'down') {
+      const x1 = Math.round(a.x + a.w / 2 + portOff(a.id, 'bottom', e.id));
+      const x2 = Math.round(b.x + b.w / 2 + portOff(b.id, 'top', e.id));
+      cands = sameLayerCandidates(x1, a.y + a.h, x2, b.y - 3, true);
+    } else if (kind === 'up') {
+      const x1 = Math.round(a.x + a.w / 2 + portOff(a.id, 'top', e.id));
+      const x2 = Math.round(b.x + b.w / 2 + portOff(b.id, 'bottom', e.id));
+      cands = sameLayerCandidates(x1, a.y, x2, b.y + b.h + 3, false);
     } else {
-      const midX = Math.round(x1 + (x2 - x1) / 2);
-      bucketRoutes.set(pb.bucket.targetNodeId, `M ${x1} ${y1} H ${midX} V ${y2} H ${x2}`);
+      const x1 = Math.round(a.x + a.w / 2 + portOff(a.id, 'bottom', e.id));
+      const x2 = Math.round(b.x + b.w / 2 + portOff(b.id, 'bottom', e.id));
+      cands = backCandidates(a, b, x1, a.y + a.h, x2, b.y + b.h + 3);
     }
+    const r = pickRoute(cands, [`n:${a.id}`, `n:${b.id}`]);
+    edgeRoutes.set(e.id, r.d);
+    noteMaxY(r.pts);
+    const lab = labelForEdge(e, anchorFor(r.pts));
+    if (lab) edgeLabels.push({ edgeId: e.id, ...lab });
   }
 
   /* --- 调用环标注 --- */
@@ -551,7 +915,7 @@ export function computeLayout(vm: ViewModel): GraphLayout {
 
   /* --- 世界尺寸 --- */
   let maxX = 0;
-  let maxY = extraBottom;
+  let maxY = routeMaxY;
   const bump = (r: number, b: number): void => {
     maxX = Math.max(maxX, r);
     maxY = Math.max(maxY, b);

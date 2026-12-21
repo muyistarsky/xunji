@@ -995,6 +995,7 @@ export default function App() {
               onDiffTab={setDiffTab}
               onPrev={() => stepNode(-1)}
               onNext={() => stepNode(1)}
+              onExclude={excludeChange}
               onClose={closeDrawer}
               onGotoRelation={gotoRelation}
             />

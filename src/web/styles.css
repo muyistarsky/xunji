@@ -742,3 +742,8 @@ button.rel-row:hover{background:#fff;border-color:var(--border)}
 .more-code-wrap{margin-top:8px}
 .more-code-note{margin-top:7px;font-size:9.8px;color:var(--muted)}
 .diff-more{display:flex;align-items:center;gap:8px}
+.chip-btn{font-family:inherit;cursor:pointer;transition:background .13s,border-color .13s,color .13s}
+.chip-btn:hover{border-color:var(--border-strong);background:#fff;color:var(--ink)}
+.chip-btn.excl-action{color:#8E2B22;border-color:#E0B7B0;background:#FDF4F2}
+.chip-btn.excl-action:hover{background:#FBE9E6;border-color:#C98E85;color:#6F1F17}
+.more-code-open-meta{color:var(--accent-deep);font-weight:600}
