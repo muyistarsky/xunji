@@ -172,11 +172,19 @@ function cfg(patch: (c: EffectiveConfig) => void): EffectiveConfig {
   return c;
 }
 
+/** 不排除任何路径的配置：用于与默认 Java 测试排除无关的基线场景。 */
+function openCfg(): EffectiveConfig {
+  return cfg((c) => {
+    c.exclude.asUpstream.patterns = [];
+    c.exclude.asChanged.patterns = [];
+  });
+}
+
 /* ------------------------------ 测试 ------------------------------ */
 
 describe('buildViewModel：节点集、折叠与预算', () => {
   it('默认 K=2：深度 3 的根折叠为计数桶，图内节点不含孤立变更与折叠入口', () => {
-    const vm = buildViewModel(baseBundle(), defaultConfig());
+    const vm = buildViewModel(baseBundle(), openCfg());
     expect(vm.effective.upstreamDepth).toBe(2);
     expect(vm.nodes.map((n) => n.id)).toEqual(['nA', 'nB', 'nC', 'nE']);
     expect(vm.stats.nodes).toBe(4);
@@ -192,7 +200,7 @@ describe('buildViewModel：节点集、折叠与预算', () => {
   });
 
   it('节点与关系字段：汇合点、入口标记、变更统计与边状态', () => {
-    const vm = buildViewModel(baseBundle(), defaultConfig());
+    const vm = buildViewModel(baseBundle(), openCfg());
     const byId = new Map(vm.nodes.map((n) => [n.id, n]));
     const a = byId.get('nA')!;
     expect(a.entry).toBe(false);
@@ -226,8 +234,8 @@ describe('buildViewModel：节点集、折叠与预算', () => {
 
   it('expandAllEntries：全部入口展开，桶消失、节点变多', () => {
     const bundle = baseBundle();
-    const focus = buildViewModel(bundle, defaultConfig());
-    const all = buildViewModel(bundle, defaultConfig(), { expandAllEntries: true });
+    const focus = buildViewModel(bundle, openCfg());
+    const all = buildViewModel(bundle, openCfg(), { expandAllEntries: true });
     expect(all.foldBuckets).toEqual([]);
     expect(all.nodes.map((n) => n.id)).toEqual(['nA', 'nB', 'nC', 'nR', 'nE']);
     expect(all.nodes.length).toBeGreaterThan(focus.nodes.length);
@@ -238,7 +246,7 @@ describe('buildViewModel：节点集、折叠与预算', () => {
   });
 
   it('expandedEntryIds：按入口 ID 单桶展开，foldedInto 消失', () => {
-    const vm = buildViewModel(baseBundle(), defaultConfig(), { expandedEntryIds: ['entry:nR'] });
+    const vm = buildViewModel(baseBundle(), openCfg(), { expandedEntryIds: ['entry:nR'] });
     expect(vm.nodes.map((n) => n.id)).toEqual(['nA', 'nB', 'nC', 'nR', 'nE']);
     expect(vm.foldBuckets).toEqual([]);
     const g = vm.entries.find((e) => e.id === 'entry:nR')!;
@@ -246,7 +254,7 @@ describe('buildViewModel：节点集、折叠与预算', () => {
     expect(g.foldedInto).toBeUndefined();
     expect(vm.effective.expandedEntryIds).toEqual(['entry:nR']);
     // 未匹配的 ID 被忽略
-    const ignored = buildViewModel(baseBundle(), defaultConfig(), { expandedEntryIds: ['entry:zzz'] });
+    const ignored = buildViewModel(baseBundle(), openCfg(), { expandedEntryIds: ['entry:zzz'] });
     expect(ignored.nodes.length).toBe(4);
   });
 
@@ -259,7 +267,7 @@ describe('buildViewModel：节点集、折叠与预算', () => {
       changes.push(mkChange(`c${i}`, { nodeId: `n${i}`, path: `src/T${i}.java`, add: 1, del: 0, display: `T${i}.m` }));
       if (i < 260) edges.push(mkEdge(`e${i}`, `n${i}`, `n${i + 1}`));
     }
-    const vm = buildViewModel(mkBundle({ nodes, changes, edges }), defaultConfig());
+    const vm = buildViewModel(mkBundle({ nodes, changes, edges }), openCfg());
     expect(vm.stats.nodes).toBe(261);
     expect(vm.budget.overBudget).toBe(true);
     expect(vm.budget.k).toBe(1);
@@ -273,23 +281,32 @@ describe('buildViewModel：排除规则与临时展开', () => {
     c.exclude.asUpstream.patterns = ['**/test/**'];
   });
 
-  it('asUpstream：被排除的上游入口记为 hidden，并在下游节点形成边界', () => {
+  it('默认配置：Java 默认排除 **/test/**，被排除的入口不出现在入口列表', () => {
+    const vm = buildViewModel(baseBundle(), defaultConfig());
+    expect(vm.effective.asUpstream).toBe(true);
+    expect(vm.config.exclude.asUpstream.patterns).toEqual(['**/test/**']);
+    expect(vm.config.exclude.asChanged.patterns).toEqual(['**/test/**']);
+    expect(vm.nodes.map((n) => n.id)).toEqual(['nA', 'nB', 'nC']);
+    expect(vm.entries.some((e) => e.rootNodeId === 'nE')).toBe(false);
+    expect(vm.entries.some((e) => e.state === 'hidden')).toBe(false);
+    expect(vm.excluded.callers).toBe(1);
+    expect(vm.boundary).toEqual([{ nodeId: 'nB', hiddenCallerIds: ['nE'], allHidden: false }]);
+  });
+
+  it('asUpstream：被排除的上游入口不进入口列表，并在下游节点形成边界', () => {
     const vm = buildViewModel(baseBundle(), upCfg);
     expect(vm.nodes.map((n) => n.id)).toEqual(['nA', 'nB', 'nC']);
     expect(vm.effective.asUpstream).toBe(true);
-    const hidden = vm.entries.find((e) => e.id === 'entry:nE')!;
-    expect(hidden).toMatchObject({ state: 'hidden', rootNodeId: 'nE', excludedBy: ['**/test/**'], reachesChanges: 1 });
+    // 被排除入口不再出现在入口清单，也不提供临时展开
+    expect(vm.entries.some((e) => e.id === 'entry:nE' || e.rootNodeId === 'nE')).toBe(false);
     expect(vm.boundary).toEqual([{ nodeId: 'nB', hiddenCallerIds: ['nE'], allHidden: false }]);
     expect(vm.excluded).toEqual({ changes: 0, callers: 1, patterns: ['**/test/**'] });
     expect(vm.stats.excludedCallers).toBe(1);
     const b = vm.nodes.find((n) => n.id === 'nB')!;
     expect(b.hiddenCallerIds).toEqual(['nE']);
     expect(b.boundaryEntry).toBe(false);
-    expect(b.relations.upstream.map((r) => [r.nodeId, r.excluded])).toEqual([
-      ['nA', false],
-      ['nE', true],
-    ]);
-    expect(b.relations.upstream.find((r) => r.nodeId === 'nE')!.entry).toBe(false);
+    // 隐藏调用方不再出现在可见关系列表中
+    expect(b.relations.upstream.map((r) => [r.nodeId, r.excluded])).toEqual([['nA', false]]);
   });
 
   it('规则关闭时即使有模式也不排除任何调用方', () => {
@@ -340,6 +357,7 @@ describe('buildViewModel：排除规则与临时展开', () => {
       isolated: ['cD'],
       excluded: ['cT'],
       revealedExcluded: [],
+      tempExcluded: [],
     });
     expect(vm.isolated.map((c) => c.id)).toEqual(['cD']);
     expect(vm.excluded.changes).toBe(1);
@@ -358,6 +376,7 @@ describe('buildViewModel：排除规则与临时展开', () => {
       isolated: ['cD'],
       excluded: [],
       revealedExcluded: ['cT'],
+      tempExcluded: [],
     });
     expect(vm.isolated.map((c) => c.id)).toEqual(['cD', 'cT']);
     expect(vm.effective.revealedChangeIds).toEqual(['cT']);
@@ -365,7 +384,7 @@ describe('buildViewModel：排除规则与临时展开', () => {
     expect(vm.stats.isolatedCount).toBe(2);
     // 仍然计入 excluded 统计（提示用户它被配置排除）
     expect(vm.excluded.changes).toBe(1);
-    expect(vm.excluded.patterns).toEqual(['**/generated/**']);
+    expect(vm.excluded.patterns).toEqual(['**/generated/**', '**/test/**']);
   });
 
   it('asChanged 规则关闭时不排除', () => {
@@ -378,19 +397,36 @@ describe('buildViewModel：排除规则与临时展开', () => {
     expect(vm.effective.asChanged).toBe(false);
   });
 
+  it('excludedChangeIds：临时排除单个变更对象，不写入配置且不计入统计', () => {
+    const vm = buildViewModel(baseBundle(), openCfg(), { excludedChangeIds: ['cC'] });
+    expect(vm.changeLists.tempExcluded).toEqual(['cC']);
+    expect(vm.changeLists.graph).toEqual([]);
+    expect(vm.changeLists.isolated).toEqual(['cD', 'cT']);
+    expect(vm.effective.excludedChangeIds).toEqual(['cC']);
+    expect(vm.stats.tempExcluded).toBe(1);
+    // 被临时排除的方法变更不进入图内节点与统计
+    expect(vm.nodes.some((n) => n.id === 'nC')).toBe(false);
+    expect(vm.stats.add).toBe(7);
+    expect(vm.stats.del).toBe(0);
+    const restored = buildViewModel(baseBundle(), openCfg(), { excludedChangeIds: [] });
+    expect(restored.changeLists.graph).toEqual(['cC']);
+    expect(restored.changeLists.tempExcluded).toEqual([]);
+  });
+
   it('session.exclude 覆盖基础配置（不修改入参）', () => {
     const base = defaultConfig();
     const vm = buildViewModel(baseBundle(), base, { exclude: { asUpstream: { patterns: ['src/test/'] } } });
-    expect(base.exclude.asUpstream.patterns).toEqual([]);
-    expect(vm.entries.some((e) => e.state === 'hidden')).toBe(true);
+    expect(base.exclude.asUpstream.patterns).toEqual(['**/test/**']);
+    expect(vm.entries.some((e) => e.rootNodeId === 'nE')).toBe(false);
     expect(vm.config.exclude.asUpstream.patterns).toEqual(['src/test/**']);
   });
 
   it('upstreamDepth 会话参数被钳制在 1..3', () => {
     const b = baseBundle();
-    expect(buildViewModel(b, defaultConfig(), { upstreamDepth: 1 }).effective.upstreamDepth).toBe(1);
-    expect(buildViewModel(b, defaultConfig(), { upstreamDepth: 9 }).effective.upstreamDepth).toBe(3);
-    const d1 = buildViewModel(b, defaultConfig(), { upstreamDepth: 1 });
+    const open = openCfg();
+    expect(buildViewModel(b, open, { upstreamDepth: 1 }).effective.upstreamDepth).toBe(1);
+    expect(buildViewModel(b, open, { upstreamDepth: 9 }).effective.upstreamDepth).toBe(3);
+    const d1 = buildViewModel(b, open, { upstreamDepth: 1 });
     // K=1：nE(深度 2) 与 nR(深度 3) 两个入口组都折叠并汇入 nB 的同一个计数桶
     expect(d1.nodes.map((n) => n.id)).toEqual(['nB', 'nC']);
     expect(d1.foldBuckets).toEqual([{ targetNodeId: 'nB', entryIds: ['entry:nE', 'entry:nR'], count: 2 }]);
@@ -489,6 +525,7 @@ describe('previewConfig：草稿影响预估', () => {
 
   it('统计将被隐藏的变更对象及命中原因', () => {
     const draft = cfg((c) => {
+      c.exclude.asUpstream.patterns = [];
       c.exclude.asChanged.patterns = ['**/generated/**'];
     });
     const p = previewConfig(baseBundle(), draft);
@@ -501,7 +538,7 @@ describe('previewConfig：草稿影响预估', () => {
   });
 
   it('规则关闭或无模式时预估为 0', () => {
-    expect(previewConfig(baseBundle(), defaultConfig())).toEqual({
+    expect(previewConfig(baseBundle(), openCfg())).toEqual({
       hiddenCallers: 0,
       hiddenCallerIds: [],
       hiddenCallerSamples: [],
@@ -515,6 +552,10 @@ describe('previewConfig：草稿影响预估', () => {
     });
     expect(previewConfig(baseBundle(), off).hiddenCallers).toBe(0);
     expect(previewConfig(baseBundle(), off).excludedChanges).toBe(0);
+    // 默认配置会按 **/test/** 隐藏测试入口
+    const def = previewConfig(baseBundle(), defaultConfig());
+    expect(def.hiddenCallers).toBe(1);
+    expect(def.hiddenCallerIds).toEqual(['nE']);
   });
 });
 
@@ -522,10 +563,10 @@ describe('确定性', () => {
   it('同一输入两次 buildViewModel 的 canonicalJson 完全一致，不同会话可区分', () => {
     const b = baseBundle();
     const s1: ViewSession = { revealedCallerIds: ['nE'] };
-    const v1 = canonicalJson(buildViewModel(b, defaultConfig(), s1));
-    const v2 = canonicalJson(buildViewModel(b, defaultConfig(), s1));
+    const v1 = canonicalJson(buildViewModel(b, openCfg(), s1));
+    const v2 = canonicalJson(buildViewModel(b, openCfg(), s1));
     expect(v1).toBe(v2);
-    const v3 = canonicalJson(buildViewModel(b, defaultConfig(), { revealedCallerIds: ['nE'], expandAllEntries: true }));
+    const v3 = canonicalJson(buildViewModel(b, openCfg(), { revealedCallerIds: ['nE'], expandAllEntries: true }));
     expect(v3).not.toBe(v1);
   });
 });

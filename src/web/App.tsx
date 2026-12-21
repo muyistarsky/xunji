@@ -9,7 +9,7 @@ import type {
   ViewRelation,
   ViewSession,
 } from '../core/types.js';
-import { getBundle, postPreview, postView } from './api.js';
+import { getBundle, postConfig, postPreview, postView } from './api.js';
 import { cloneConfig, errText, uniq } from './format.js';
 import { computeLayout } from './layout.js';
 import { TopBar } from './components/TopBar.js';
@@ -32,6 +32,7 @@ interface SessionState {
   expandedEntryIds: string[];
   revealedCallerIds: string[];
   revealedChangeIds: string[];
+  excludedChangeIds: string[];
   expandAllEntries: boolean;
 }
 
@@ -39,6 +40,7 @@ const EMPTY_SESSION: SessionState = {
   expandedEntryIds: [],
   revealedCallerIds: [],
   revealedChangeIds: [],
+  excludedChangeIds: [],
   expandAllEntries: false,
 };
 
@@ -49,6 +51,7 @@ function makeSession(cfg: EffectiveConfig, s: SessionState): ViewSession {
     expandedEntryIds: s.expandedEntryIds,
     revealedCallerIds: s.revealedCallerIds,
     revealedChangeIds: s.revealedChangeIds,
+    excludedChangeIds: s.excludedChangeIds,
     expandAllEntries: s.expandAllEntries,
   };
 }
@@ -278,16 +281,17 @@ export default function App() {
   }, []);
 
   const openChange = useCallback(
-    (changeId: string, opts: { pan?: boolean } = {}): void => {
+    (changeId: string, opts: { pan?: boolean; keepHighlight?: boolean } = {}): void => {
       const b = bundleRef.current;
       const v = vmRef.current;
       if (!b || !v) return;
       if (v.changeLists.excluded.includes(changeId)) return;
+      if (v.changeLists.tempExcluded.includes(changeId)) return;
       if (!b.changes.some((c) => c.id === changeId)) return;
       const c = b.changes.find((x) => x.id === changeId)!;
       const prev = drawerRef.current;
       const same = !!prev && prev.type === 'change' && prev.changeId === changeId;
-      setHighlightRoot(null);
+      if (!opts.keepHighlight) setHighlightRoot(null);
       if (!same) setDiffTab('unified');
       setCfgDraft(null);
       setCfgEdit(null);
@@ -303,17 +307,17 @@ export default function App() {
     [],
   );
 
-  const openContext = useCallback((nodeId: string): void => {
+  const openContext = useCallback((nodeId: string, opts: { pan?: boolean; keepHighlight?: boolean } = {}): void => {
     const v = vmRef.current;
     if (!v || !v.nodes.some((n) => n.id === nodeId)) return;
-    setHighlightRoot(null);
+    if (!opts.keepHighlight) setHighlightRoot(null);
     setDrawer({ type: 'context', nodeId });
     setSelectedNodeId(nodeId);
     setCfgDraft(null);
     setCfgEdit(null);
     setPreview(null);
     setPreviewError(null);
-    setFocusRequest({ nodeId, nonce: ++focusSeq.current });
+    if (opts.pan !== false) setFocusRequest({ nodeId, nonce: ++focusSeq.current });
   }, []);
 
   const openConfig = useCallback((): void => {
@@ -531,6 +535,47 @@ export default function App() {
     [commit, showToast],
   );
 
+  const excludeChange = useCallback(
+    (id: string): void => {
+      const b = bundleRef.current;
+      const v = vmRef.current;
+      if (!b || !v) return;
+      const c = b.changes.find((x) => x.id === id);
+      if (!c) return;
+      const s = sessionRef.current;
+      if (s.excludedChangeIds.includes(id) || v.changeLists.excluded.includes(id)) return;
+      const next: SessionState = { ...s, excludedChangeIds: uniq([...s.excludedChangeIds, id]) };
+      const d = drawerRef.current;
+      if (d && d.type === 'change' && d.changeId === id) {
+        setDrawer(null);
+        setSelectedNodeId(null);
+        setDiffTab('unified');
+      }
+      if (highlightRef.current) {
+        const ent = v.entries.find((e) => e.rootNodeId === highlightRef.current && e.state !== 'hidden');
+        if (ent && c.nodeId && !ent.nodeIds.some((nid) => nid !== c.nodeId)) setHighlightRoot(null);
+      }
+      commit(configRef.current!, next);
+      showToast(`已临时排除 ${c.kind === 'method' ? c.name : c.display}（仅本次会话，不写入排除配置）`);
+    },
+    [commit, showToast],
+  );
+
+  const restoreChange = useCallback(
+    (id: string): void => {
+      const b = bundleRef.current;
+      if (!b) return;
+      const c = b.changes.find((x) => x.id === id);
+      if (!c) return;
+      const s = sessionRef.current;
+      if (!s.excludedChangeIds.includes(id)) return;
+      const next: SessionState = { ...s, excludedChangeIds: s.excludedChangeIds.filter((x) => x !== id) };
+      commit(configRef.current!, next);
+      showToast(`已恢复 ${c.kind === 'method' ? c.name : c.display}`);
+    },
+    [commit, showToast],
+  );
+
   const handleNodeClick = useCallback(
     (node: ViewModelNode): void => {
       const v = vmRef.current;
@@ -538,13 +583,31 @@ export default function App() {
       if (node.entry && node.entryIds.length > 0) {
         const entry = v.entries.find((e) => e.rootNodeId === node.id && e.state !== 'hidden');
         if (entry) {
-          if (highlightRef.current === entry.rootNodeId) {
+          const d = drawerRef.current;
+          const already =
+            highlightRef.current === entry.rootNodeId &&
+            !!d &&
+            ((d.type === 'context' && d.nodeId === node.id) ||
+              (d.type === 'change' && !!node.changeId && d.changeId === node.changeId));
+          if (already) {
             setHighlightRoot(null);
+            closeDrawer();
             return;
           }
-          closeDrawer();
           setHighlightRoot(entry.rootNodeId);
-          showToast(`已高亮入口 ${node.display} 到变更方法的完整路径`);
+          if (entry.state === 'folded') {
+            const s = sessionRef.current;
+            if (!s.expandedEntryIds.includes(entry.id)) {
+              commit(configRef.current!, {
+                ...s,
+                expandedEntryIds: uniq([...s.expandedEntryIds, entry.id]),
+                expandAllEntries: false,
+              });
+            }
+          }
+          if (node.changeId) openChange(node.changeId, { keepHighlight: true, pan: false });
+          else openContext(node.id, { keepHighlight: true, pan: false });
+          showToast(`已高亮入口 ${node.display} 到变更方法的完整路径，并打开入口详情`);
           return;
         }
       }
@@ -554,7 +617,7 @@ export default function App() {
       }
       openContext(node.id);
     },
-    [closeDrawer, openChange, openContext, showToast],
+    [closeDrawer, commit, openChange, openContext, showToast],
   );
 
   const gotoRelation = useCallback(
@@ -570,10 +633,9 @@ export default function App() {
       if (node.entry && node.entryIds.length > 0) {
         const entry = v.entries.find((e) => e.rootNodeId === node.id && e.state !== 'hidden');
         if (entry) {
+          setHighlightRoot(entry.rootNodeId);
           if (entry.state === 'folded') {
             const s = sessionRef.current;
-            closeDrawer();
-            setHighlightRoot(entry.rootNodeId);
             if (!s.expandedEntryIds.includes(entry.id)) {
               commit(configRef.current!, {
                 ...s,
@@ -581,12 +643,10 @@ export default function App() {
                 expandAllEntries: false,
               });
             }
-            showToast(`已展开并高亮入口 ${entry.label} 的完整链路`);
-            return;
           }
-          closeDrawer();
-          setHighlightRoot(entry.rootNodeId);
-          showToast(`已高亮入口 ${entry.label} 到变更方法的完整路径`);
+          if (node.changeId) openChange(node.changeId, { keepHighlight: true });
+          else openContext(node.id, { keepHighlight: true });
+          showToast(`已展开并高亮入口 ${entry.label} 的完整链路`);
           return;
         }
       }
@@ -596,26 +656,41 @@ export default function App() {
       }
       openContext(node.id);
     },
-    [closeDrawer, commit, openChange, openContext, showToast, toggleCaller],
+    [commit, openChange, openContext, showToast, toggleCaller],
   );
 
   const applyConfig = useCallback(
-    (nextDraft: EffectiveConfig): void => {
-      const prev = configRef.current;
-      const changed = !prev || JSON.stringify(prev) !== JSON.stringify(nextDraft);
-      setDrawer(null);
-      setSelectedNodeId(null);
-      setCfgDraft(null);
-      setCfgEdit(null);
-      setPreview(null);
-      setPreviewError(null);
-      if (highlightRef.current) {
-        const v = vmRef.current;
-        const ent = v?.entries.find((e) => e.rootNodeId === highlightRef.current);
-        if (ent) setHighlightRoot(null);
+    async (nextDraft: EffectiveConfig): Promise<void> => {
+      try {
+        const res = await postConfig(nextDraft);
+        const savedCfg = mapConfig(res.config);
+        const b = bundleRef.current;
+        if (b) {
+          const nb: BundleResponse = {
+            ...b,
+            config: res.config,
+            configSource: 'file',
+            configPath: res.configPath,
+          };
+          bundleRef.current = nb;
+          setBundle(nb);
+        }
+        setDrawer(null);
+        setSelectedNodeId(null);
+        setCfgDraft(null);
+        setCfgEdit(null);
+        setPreview(null);
+        setPreviewError(null);
+        if (highlightRef.current) {
+          const v = vmRef.current;
+          const ent = v?.entries.find((e) => e.rootNodeId === highlightRef.current && e.state !== 'hidden');
+          if (ent) setHighlightRoot(null);
+        }
+        commit(savedCfg, { ...EMPTY_SESSION });
+        showToast('排除规则已保存到项目配置，视图已重新计算');
+      } catch (e) {
+        showToast(`保存配置失败：${errText(e)}`);
       }
-      commit(nextDraft, { ...EMPTY_SESSION, expandedEntryIds: [], revealedCallerIds: [], revealedChangeIds: [] });
-      showToast(changed ? '排除规则已应用，视图已重新计算' : '排除规则未变化，已重置临时展开');
     },
     [commit, showToast],
   );
@@ -659,7 +734,7 @@ export default function App() {
     setCfgEdit(null);
     setPreview(null);
     setPreviewError(null);
-    commit(mapConfig(b.config), { ...EMPTY_SESSION, expandedEntryIds: [], revealedCallerIds: [], revealedChangeIds: [] });
+    commit(mapConfig(b.config), { ...EMPTY_SESSION });
     setFitNonce((n) => n + 1);
     showToast('已恢复默认视图与排除规则');
   }, [commit, showToast]);
@@ -701,10 +776,37 @@ export default function App() {
   }, [closeDrawer]);
 
   const layout = useMemo(() => (vm ? computeLayout(vm) : null), [vm]);
-  const seq = useMemo(
-    () => (vm ? uniq([...vm.changeLists.graph, ...vm.changeLists.isolated, ...vm.changeLists.revealedExcluded]) : []),
-    [vm],
-  );
+  const navTargets = useMemo(() => {
+    if (!vm) return [] as { key: string; kind: 'change' | 'context'; id: string }[];
+    const out: { key: string; kind: 'change' | 'context'; id: string }[] = [];
+    const seen = new Set<string>();
+    const tempExcl = new Set(vm.changeLists.tempExcluded);
+    const cfgExcl = new Set(vm.changeLists.excluded);
+    for (const n of vm.nodes) {
+      if (n.changeId && !tempExcl.has(n.changeId) && !cfgExcl.has(n.changeId)) {
+        const k = `c:${n.changeId}`;
+        if (!seen.has(k)) {
+          seen.add(k);
+          out.push({ key: k, kind: 'change', id: n.changeId });
+        }
+      } else {
+        const k = `n:${n.id}`;
+        if (!seen.has(k)) {
+          seen.add(k);
+          out.push({ key: k, kind: 'context', id: n.id });
+        }
+      }
+    }
+    for (const id of uniq([...vm.changeLists.isolated, ...vm.changeLists.revealedExcluded])) {
+      if (tempExcl.has(id)) continue;
+      const k = `c:${id}`;
+      if (!seen.has(k)) {
+        seen.add(k);
+        out.push({ key: k, kind: 'change', id });
+      }
+    }
+    return out;
+  }, [vm]);
 
   if (loading) {
     return (
@@ -772,18 +874,51 @@ export default function App() {
   const contextForDrawer =
     drawer?.type === 'context' ? vm.nodes.find((n) => n.id === drawer.nodeId) ?? null : null;
   const drawerOpen =
-    (drawer?.type === 'change' && !!changeForDrawer && !vm.changeLists.excluded.includes(changeForDrawer.id)) ||
+    (drawer?.type === 'change' && !!changeForDrawer && !vm.changeLists.excluded.includes(changeForDrawer.id) && !vm.changeLists.tempExcluded.includes(changeForDrawer.id)) ||
     (drawer?.type === 'context' && !!contextForDrawer) ||
     (drawer?.type === 'config' && !!cfgDraft);
 
   const activeChangeId = drawer?.type === 'change' && changeForDrawer ? changeForDrawer.id : null;
 
-  const stepChange = (delta: number): void => {
-    if (!changeForDrawer) return;
-    const idx = seq.indexOf(changeForDrawer.id);
-    const nextId = seq[idx + delta];
-    if (nextId) openChange(nextId);
+  const currentNavKey =
+    drawer?.type === 'change' && changeForDrawer
+      ? `c:${changeForDrawer.id}`
+      : drawer?.type === 'context' && contextForDrawer
+        ? `n:${contextForDrawer.id}`
+        : null;
+  const navIndex = currentNavKey ? navTargets.findIndex((t) => t.key === currentNavKey) : -1;
+
+  const stepNode = (delta: number): void => {
+    if (!navTargets.length) return;
+    let idx = navIndex;
+    if (idx < 0) idx = delta > 0 ? -1 : navTargets.length;
+    const target = navTargets[idx + delta];
+    if (!target) return;
+    const keep = !!highlightRef.current;
+    if (target.kind === 'change') openChange(target.id, { keepHighlight: keep });
+    else openContext(target.id, { keepHighlight: keep });
   };
+
+  const contextReachable = (() => {
+    if (!contextForDrawer || drawer?.type !== 'context') return [] as typeof bundle.changes;
+    const entry = vm.entries.find((e) => e.rootNodeId === contextForDrawer.id && e.state !== 'hidden');
+    if (!entry) return [] as typeof bundle.changes;
+    const ids = new Set(entry.nodeIds);
+    const tempExcl = new Set(vm.changeLists.tempExcluded);
+    const cfgExcl = new Set(vm.changeLists.excluded);
+    const out: typeof bundle.changes = [];
+    const seen = new Set<string>();
+    for (const n of vm.nodes) {
+      if (!ids.has(n.id) || !n.changeId) continue;
+      if (seen.has(n.changeId) || tempExcl.has(n.changeId) || cfgExcl.has(n.changeId)) continue;
+      const c = bundle.changes.find((x) => x.id === n.changeId);
+      if (c) {
+        seen.add(c.id);
+        out.push(c);
+      }
+    }
+    return out;
+  })();
 
   return (
     <>
@@ -807,9 +942,10 @@ export default function App() {
           onTab={setTab}
           onOpenChange={(id) => openChange(id)}
           onEntryClick={handleEntryClick}
-          onToggleCaller={(nodeId, reveal, highlight) => toggleCaller(nodeId, reveal, highlight)}
           onRevealChanges={revealChanges}
           onHideChanges={hideChanges}
+          onExcludeChange={excludeChange}
+          onRestoreChange={restoreChange}
         />
 
         <GraphCanvas
@@ -854,16 +990,27 @@ export default function App() {
               vm={vm}
               config={config}
               diffTab={diffTab}
-              seq={seq}
+              navIndex={navIndex >= 0 ? navIndex : 0}
+              navTotal={Math.max(1, navTargets.length)}
               onDiffTab={setDiffTab}
-              onPrev={() => stepChange(-1)}
-              onNext={() => stepChange(1)}
+              onPrev={() => stepNode(-1)}
+              onNext={() => stepNode(1)}
               onClose={closeDrawer}
               onGotoRelation={gotoRelation}
             />
           )}
           {drawerOpen && drawer?.type === 'context' && contextForDrawer && (
-            <ContextDrawer node={contextForDrawer} onGotoRelation={gotoRelation} onClose={closeDrawer} />
+            <ContextDrawer
+              node={contextForDrawer}
+              reachableChanges={contextReachable}
+              navIndex={navIndex >= 0 ? navIndex : 0}
+              navTotal={Math.max(1, navTargets.length)}
+              onOpenChange={(id) => openChange(id, { keepHighlight: !!highlightRef.current })}
+              onPrev={() => stepNode(-1)}
+              onNext={() => stepNode(1)}
+              onGotoRelation={gotoRelation}
+              onClose={closeDrawer}
+            />
           )}
           {drawerOpen && drawer?.type === 'config' && cfgDraft && (
             <ConfigDrawer
@@ -871,7 +1018,7 @@ export default function App() {
               edit={cfgEdit}
               preview={preview}
               previewError={previewError}
-              configLabel={bundle.configSource === 'file' ? bundle.configPath : '.review-graph.yml'}
+              configLabel={bundle.configPath || '项目配置（尚未保存）'}
               onChangeDraft={(next) => setCfgDraft(next)}
               onEdit={setCfgEdit}
               onClose={closeDrawer}

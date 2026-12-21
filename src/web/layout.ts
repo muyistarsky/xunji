@@ -346,59 +346,69 @@ export function computeLayout(vm: ViewModel): GraphLayout {
   const edgeLabels: EdgeLabel[] = [];
   let extraBottom = 0;
 
+  /* 正交折线路由：所有连线横平竖直，拐点落在列间 / 行间通道 */
   const routeFor = (a: PlacedNode, b: PlacedNode): { d: string; lx: number; ly: number } => {
     const acy = a.y + a.h / 2;
     const bcy = b.y + b.h / 2;
     if (a.id === b.id) {
       const x = a.x + a.w;
-      const d = `M ${x} ${acy - 10} C ${x + 42} ${acy - 30}, ${x + 42} ${acy + 30}, ${x + 3} ${acy + 10}`;
-      return { d, lx: x + 58, ly: acy };
+      const d = `M ${x} ${acy - 10} H ${x + 26} V ${acy + 10} H ${x + 3}`;
+      return { d, lx: x + 46, ly: acy };
     }
     if (b.layer > a.layer) {
       const x1 = a.x + a.w;
       const y1 = acy;
       const x2 = b.x - 3;
       const y2 = bcy;
-      const dx = Math.max(36, (x2 - x1) * 0.45);
+      if (Math.abs(y1 - y2) < 0.5) {
+        return { d: `M ${x1} ${y1} H ${x2}`, lx: (x1 + x2) / 2, ly: y1 - 11 };
+      }
+      const midX = Math.round(x1 + (x2 - x1) / 2);
       return {
-        d: `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`,
-        lx: (x1 + x2) / 2,
+        d: `M ${x1} ${y1} H ${midX} V ${y2} H ${x2}`,
+        lx: midX,
         ly: (y1 + y2) / 2,
       };
     }
     if (b.layer === a.layer) {
-      const x1 = a.x + a.w - 46;
-      const x2 = b.x + b.w - 46;
+      const x1 = a.x + a.w / 2;
+      const x2 = b.x + b.w / 2;
       if (b.row > a.row) {
         const y1 = a.y + a.h;
         const y2 = b.y - 3;
-        const dy = Math.max(18, (y2 - y1) * 0.5);
+        if (Math.abs(x1 - x2) < 0.5) {
+          return { d: `M ${x1} ${y1} V ${y2}`, lx: x1 + 26, ly: (y1 + y2) / 2 };
+        }
+        const midY = Math.round(y1 + (y2 - y1) / 2);
         return {
-          d: `M ${x1} ${y1} C ${x1} ${y1 + dy}, ${x2} ${y2 - dy}, ${x2} ${y2}`,
-          lx: (x1 + x2) / 2 + 44,
-          ly: (y1 + y2) / 2,
+          d: `M ${x1} ${y1} V ${midY} H ${x2} V ${y2}`,
+          lx: (x1 + x2) / 2,
+          ly: midY - 10,
         };
       }
       const y1 = a.y;
       const y2 = b.y + b.h + 3;
-      const dy = Math.max(18, (y1 - y2) * 0.5);
+      if (Math.abs(x1 - x2) < 0.5) {
+        return { d: `M ${x1} ${y1} V ${y2}`, lx: x1 + 26, ly: (y1 + y2) / 2 };
+      }
+      const midY = Math.round(y1 + (y2 - y1) / 2);
       return {
-        d: `M ${x1} ${y1} C ${x1} ${y1 - dy}, ${x2} ${y2 + dy}, ${x2} ${y2}`,
-        lx: (x1 + x2) / 2 + 44,
-        ly: (y1 + y2) / 2,
+        d: `M ${x1} ${y1} V ${midY} H ${x2} V ${y2}`,
+        lx: (x1 + x2) / 2,
+        ly: midY - 10,
       };
     }
-    // 回边：从下方绕回目标底部
+    // 回边：从下方通道折线绕回目标底部
     const x1 = a.x + a.w / 2;
     const y1 = a.y + a.h;
     const x2 = b.x + b.w / 2;
     const y2 = b.y + b.h + 3;
-    const bulge = Math.max(y1, b.y + b.h) + 42;
+    const bulge = Math.round(Math.max(y1, b.y + b.h) + 42);
     extraBottom = Math.max(extraBottom, bulge + 14);
     return {
-      d: `M ${x1} ${y1} C ${x1} ${bulge}, ${x2} ${bulge}, ${x2} ${y2}`,
+      d: `M ${x1} ${y1} V ${bulge} H ${x2} V ${y2}`,
       lx: (x1 + x2) / 2,
-      ly: bulge - 8,
+      ly: bulge - 10,
     };
   };
 
@@ -447,11 +457,12 @@ export function computeLayout(vm: ViewModel): GraphLayout {
     const y1 = pb.y + pb.h / 2;
     const x2 = t.x - 3;
     const y2 = t.y + t.h / 2;
-    const dx = Math.max(24, (x2 - x1) * 0.5);
-    bucketRoutes.set(
-      pb.bucket.targetNodeId,
-      `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`,
-    );
+    if (Math.abs(y1 - y2) < 0.5) {
+      bucketRoutes.set(pb.bucket.targetNodeId, `M ${x1} ${y1} H ${x2}`);
+    } else {
+      const midX = Math.round(x1 + (x2 - x1) / 2);
+      bucketRoutes.set(pb.bucket.targetNodeId, `M ${x1} ${y1} H ${midX} V ${y2} H ${x2}`);
+    }
   }
 
   /* --- 调用环标注 --- */

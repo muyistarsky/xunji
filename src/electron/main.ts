@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startServer, type RunningServer } from '../server.js';
+import { projectConfigFile } from '../core/config.js';
 import type {
   AnalyzeOutcome,
   AnalyzeRequest,
@@ -25,6 +26,10 @@ import type {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BASE_TITLE = '循迹 · Callgraph Review';
 const MAX_RECENT = 8;
+/** 软件数据目录：项目配置、最近记录都写在这里，不写进被分析的仓库。 */
+function dataDir(): string {
+  return process.env.RGRAPH_DATA_DIR?.trim() || path.join(app.getPath('appData'), 'xuji-review');
+}
 
 let mainWindow: BrowserWindow | null = null;
 let server: RunningServer | null = null;
@@ -114,6 +119,7 @@ function inspectRepo(input: string): RepoPick {
     defaultBase: '',
     defaultChanged: '',
     hasConfig: false,
+    configPath: '',
     isGit: false,
   };
   if (!raw) return { ...base, error: '请选择或填写 Git 仓库路径' };
@@ -172,7 +178,8 @@ function inspectRepo(input: string): RepoPick {
     branches,
     defaultBase,
     defaultChanged,
-    hasConfig: fs.existsSync(path.join(repo, '.review-graph.yml')),
+    hasConfig: fs.existsSync(projectConfigFile(repo, dataDir())),
+    configPath: projectConfigFile(repo, dataDir()),
     isGit: true,
   };
 }
@@ -249,7 +256,8 @@ function runAnalysis(raw: AnalyzeRequest): Promise<AnalyzeOutcome> {
     repo: info.path,
     base: baseRef,
     changed: changedRef,
-    configPath: typeof raw.configPath === 'string' ? raw.configPath.trim() : '.review-graph.yml',
+    configPath: typeof raw.configPath === 'string' ? raw.configPath.trim() : '',
+    dataDir: dataDir(),
     excludeUpstreamGlobs: splitGlobs(raw.excludeUpstreamGlobs),
     excludeChangedGlobs: splitGlobs(raw.excludeChangedGlobs),
   };
@@ -271,7 +279,7 @@ function runAnalysis(raw: AnalyzeRequest): Promise<AnalyzeOutcome> {
     let child: ChildProcess;
     try {
       child = fork(workerPath, [], {
-        env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', RGRAPH_JOB: JSON.stringify(payload) },
+        env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', RGRAPH_DATA_DIR: dataDir(), RGRAPH_JOB: JSON.stringify(payload) },
         stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
         windowsHide: true,
       });
@@ -455,7 +463,7 @@ async function boot(): Promise<void> {
   loadRecent();
   const webDir = path.join(app.getAppPath(), 'dist', 'web');
   try {
-    server = await startServer({ webDir, host: '127.0.0.1', port: 0 });
+    server = await startServer({ webDir, host: '127.0.0.1', port: 0, dataDir: dataDir() });
   } catch (e) {
     dialog.showErrorBox('循迹启动失败', `本地服务启动失败：${(e as Error).message}`);
     app.quit();

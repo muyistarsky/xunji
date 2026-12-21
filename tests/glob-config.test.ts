@@ -13,6 +13,8 @@ import {
   defaultConfig,
   loadConfig,
   parseConfigText,
+  projectConfigFile,
+  saveConfig,
 } from '../src/core/config.js';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -76,10 +78,15 @@ describe('配置 v1', () => {
     expect(c.view.upstreamDepth).toBe(3);
   });
 
-  it('缺省值：规则开启、模式为空、upstreamDepth=2', () => {
+  it('缺省值：规则开启、Java 默认排除 **/test/**、upstreamDepth=2', () => {
     const c = parseConfigText('version: 1\n');
     expect(c).toEqual(defaultConfig());
+    expect(c.exclude.asUpstream).toEqual({ enabled: true, patterns: ['**/test/**'] });
+    expect(c.exclude.asChanged).toEqual({ enabled: true, patterns: ['**/test/**'] });
     expect(c.view.upstreamDepth).toBe(2);
+    // 显式文件配置不写 exclude 时也取默认排除（Java 测试目录）
+    const partial = parseConfigText('version: 1\nview:\n  upstreamDepth: 1\n');
+    expect(partial.exclude.asUpstream.patterns).toEqual(['**/test/**']);
   });
 
   it('抛出带行号的 ConfigError', () => {
@@ -137,6 +144,39 @@ describe('配置 v1', () => {
       expect(hit.config.view.upstreamDepth).toBe(3);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('项目配置默认放在软件数据目录，不写进被分析的仓库', () => {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-repo-'));
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-data-'));
+    try {
+      const miss = loadConfig(repo, undefined, { dataDir });
+      expect(miss.source).toBe('default');
+      expect(miss.configPath.startsWith(dataDir)).toBe(true);
+      expect(miss.configPath.startsWith(repo)).toBe(false);
+      expect(miss.configPath).toBe(projectConfigFile(repo, dataDir));
+      expect(miss.configPath).toContain('projects');
+
+      const abs = saveConfig(repo, parseConfigText(yml), undefined, { dataDir });
+      expect(abs.startsWith(dataDir)).toBe(true);
+      expect(fs.existsSync(abs)).toBe(true);
+      // 仓库目录下不会出现配置文件
+      expect(fs.existsSync(path.join(repo, '.review-graph.yml'))).toBe(false);
+
+      const hit = loadConfig(repo, undefined, { dataDir });
+      expect(hit.source).toBe('file');
+      expect(hit.config.view.upstreamDepth).toBe(3);
+      expect(hit.filePath).toBe(abs);
+
+      // 显式覆盖路径仍按绝对 / 相对仓库解析
+      const explicit = path.join(repo, 'custom.yml');
+      const saved2 = saveConfig(repo, defaultConfig(), 'custom.yml', { dataDir });
+      expect(saved2).toBe(path.resolve(repo, 'custom.yml'));
+      expect(explicit).toBe(saved2);
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+      fs.rmSync(dataDir, { recursive: true, force: true });
     }
   });
 });

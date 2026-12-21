@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import type {
   BundleResponse,
@@ -12,6 +13,7 @@ import type {
 import { shortSha, statusMeta } from '../format.js';
 import { matchedPatterns } from '../glob.js';
 import { hl } from '../syntax.js';
+import { getLines, getSourceSide, type LinesResponse } from '../api.js';
 import { Relations } from './Relations.js';
 
 export type DiffTab = 'unified' | 'before' | 'after';
@@ -22,7 +24,8 @@ interface ChangeDrawerProps {
   vm: ViewModel;
   config: EffectiveConfig;
   diffTab: DiffTab;
-  seq: string[];
+  navIndex: number;
+  navTotal: number;
   onDiffTab: (t: DiffTab) => void;
   onPrev: () => void;
   onNext: () => void;
@@ -196,13 +199,127 @@ function DiffView({ change, tab, metaRight }: { change: ChangeObject; tab: DiffT
   );
 }
 
+function FullCodeBlock({ title, tag, data }: { title: string; tag: string; data: LinesResponse }) {
+  return (
+    <div className="code-wrap more-code-wrap">
+      <div className="code-head">
+        <span className="cpath" title={data.path}>
+          {title} · {data.path}:{data.startLine}–{data.endLine}
+        </span>
+        <span className="ctag">
+          <b />
+          {tag}
+        </span>
+      </div>
+      <div className="code-body" role="group" aria-label={title}>
+        {data.lines.map((l, i) => (
+          <div className="code-row" key={`${data.side}-${l.n}-${i}`}>
+            <span className="ln">{l.n}</span>
+            <code>{hl(l.code, `m${data.side}${i}_`)}</code>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function ChangeDrawer(props: ChangeDrawerProps) {
-  const { change: c, bundle, vm, config, diffTab, seq } = props;
+  const { change: c, bundle, vm, config, diffTab, navIndex, navTotal } = props;
   const st = statusMeta(c.status);
   const meta = bundle.meta;
   const revealed = vm.changeLists.revealedExcluded.includes(c.id);
   const isolated = vm.changeLists.isolated.includes(c.id);
   const vmNode: ViewModelNode | undefined = c.nodeId ? vm.nodes.find((n) => n.id === c.nodeId) : undefined;
+
+  /* --- 显示更多代码：把上下文扩展为该方法 / 文件的完整代码 --- */
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [moreLoading, setMoreLoading] = useState(false);
+  const [moreError, setMoreError] = useState<string | null>(null);
+  const [moreData, setMoreData] = useState<{ base: LinesResponse | null; head: LinesResponse | null } | null>(null);
+  const moreSeq = useRef(0);
+
+  useEffect(() => {
+    setMoreOpen(false);
+    setMoreData(null);
+    setMoreError(null);
+    setMoreLoading(false);
+    moreSeq.current++;
+  }, [c.id]);
+
+  const loadMore = (): void => {
+    if (moreOpen) {
+      setMoreOpen(false);
+      return;
+    }
+    if (moreData) {
+      setMoreOpen(true);
+      return;
+    }
+    const seq = ++moreSeq.current;
+    setMoreLoading(true);
+    setMoreError(null);
+    const isMethod = c.kind === 'method' && !!vmNode;
+    const jobs: Promise<void>[] = [];
+    let baseRes: LinesResponse | null = null;
+    let headRes: LinesResponse | null = null;
+    const fromSource = (s: { path: string; side: 'base' | 'head'; startLine: number; endLine: number; text: string }): LinesResponse => {
+      const textLines = s.text.split(/\r?\n/);
+      return {
+        path: s.path,
+        side: s.side,
+        startLine: s.startLine,
+        endLine: s.endLine,
+        totalLines: Math.max(s.endLine, textLines.length + s.startLine - 1),
+        lines: textLines.map((code, i) => ({ n: s.startLine + i, code })),
+      };
+    };
+    if (isMethod && c.nodeId) {
+      if (c.status !== 'added') {
+        jobs.push(
+          getSourceSide(c.nodeId, 'base').then((r) => {
+            baseRes = fromSource(r);
+          }),
+        );
+      }
+      if (c.status !== 'deleted') {
+        jobs.push(
+          getSourceSide(c.nodeId, 'head').then((r) => {
+            headRes = fromSource(r);
+          }),
+        );
+      }
+    } else {
+      const [a, b] = c.lineRange;
+      const end = Math.max(b, 1, 401);
+      if (c.status !== 'added') {
+        jobs.push(
+          getLines(c.oldPath ?? c.path, 'base', 1, end).then((r) => {
+            baseRes = r;
+          }),
+        );
+      }
+      if (c.status !== 'deleted') {
+        jobs.push(
+          getLines(c.path, 'head', 1, end).then((r) => {
+            headRes = r;
+          }),
+        );
+      }
+      void a;
+    }
+    Promise.all(jobs)
+      .then(() => {
+        if (seq !== moreSeq.current) return;
+        setMoreData({ base: baseRes, head: headRes });
+        setMoreOpen(true);
+        setMoreLoading(false);
+      })
+      .catch((e: unknown) => {
+        if (seq !== moreSeq.current) return;
+        setMoreError((e as Error)?.message || String(e));
+        setMoreLoading(false);
+      });
+  };
 
   const metaRight: Record<DiffTab, string> = {
     unified: `base ${shortSha(meta.base)} → head ${shortSha(meta.head)}`,
@@ -214,9 +331,9 @@ export function ChangeDrawer(props: ChangeDrawerProps) {
   const visibleCallers = upstream.filter((r) => !r.excluded).length;
   const hiddenCallers = upstream.filter((r) => r.excluded).length;
 
-  const idx = seq.indexOf(c.id);
+  const idx = navIndex;
   const hasPrev = idx > 0;
-  const hasNext = idx >= 0 && idx < seq.length - 1;
+  const hasNext = idx >= 0 && idx < navTotal - 1;
 
   const isoLabel = c.kind === 'nonmethod' ? '非方法变更' : '孤立方法变更';
   let relationsBlock: ReactNode;
@@ -261,11 +378,16 @@ export function ChangeDrawer(props: ChangeDrawerProps) {
       </>
     );
   } else {
+    const unparsed = c.ownerKind.includes('未解析文件');
     relationsBlock = (
       <>
         <div className="dr-callout">
           <InfoIcon />
-          <span>这是非方法变更（package / import、静态常量、配置或类型定义），没有方法节点，因此不进入上游链路；完整 diff 仍在这里保留。</span>
+          <span>
+            {unparsed
+              ? '这是非 Java 文件变更，不做语法解析，作为孤立条目保留完整 diff 与代码上下文。'
+              : '这是非方法变更（静态常量、配置或类型定义），没有方法节点，因此不进入上游链路；完整 diff 仍在这里保留。'}
+          </span>
         </div>
         <section className="rel-block">
           <div className="rel-head">
@@ -285,6 +407,9 @@ export function ChangeDrawer(props: ChangeDrawerProps) {
     ['before', 'Before', '改动前完整方法'],
     ['after', 'After', '改动后完整方法'],
   ];
+
+  const moreAvailable = c.kind === 'method' ? !!vmNode : true;
+  const maxLabel = c.kind === 'method' ? '上限：该方法完整代码' : '上限：文件完整内容（前 400 行）';
 
   return (
     <>
@@ -312,8 +437,9 @@ export function ChangeDrawer(props: ChangeDrawerProps) {
         </div>
         <div className="dr-title">
           <div className="dr-kicker">{c.ownerKind}</div>
-          <h2 className="dr-name">{c.name}</h2>
+          <h2 className="dr-name">{c.name === '<init>' ? `${c.owner.split('.').pop() ?? c.owner} 构造器` : c.name}</h2>
         </div>
+        {c.display && c.kind === 'method' && c.display !== c.name ? <div className="dr-sig mono">{c.display}</div> : null}
         {c.signature ? <div className="dr-sig mono">{c.signature}</div> : null}
         <div className="dr-chips">
           <span className="chip stat">
@@ -355,19 +481,63 @@ export function ChangeDrawer(props: ChangeDrawerProps) {
         </div>
 
         <DiffView change={c} tab={diffTab} metaRight={metaRight} />
+
+        {moreAvailable && (
+          <div className="more-code-bar">
+            <button
+              type="button"
+              className="mini-btn"
+              data-action="show-more-code"
+              aria-expanded={moreOpen}
+              title={moreOpen ? '收起完整代码' : '在 diff 之外显示完整代码上下文'}
+              disabled={moreLoading}
+              onClick={loadMore}
+            >
+              {moreLoading ? '正在读取…' : moreOpen ? '收起更多代码' : '显示更多代码'}
+            </button>
+            <span className="more-code-hint">
+              {moreError ? `读取失败：${moreError}` : moreOpen ? '已显示完整代码 · ' + maxLabel : 'diff 只含变更附近上下文；' + maxLabel}
+            </span>
+          </div>
+        )}
+
+        {moreOpen && moreData && (
+          <div className="more-code" data-more-code>
+            <div className="rel-head">
+              <strong>完整代码上下文</strong>
+              <span>{c.kind === 'method' ? '该方法完整代码' : '文件完整内容'}</span>
+            </div>
+            {moreData.base && (
+              <FullCodeBlock
+                title={c.kind === 'method' ? '改动前完整方法' : '改动前完整文件'}
+                tag={`base @ ${shortSha(meta.base)}`}
+                data={moreData.base}
+              />
+            )}
+            {moreData.head && (
+              <FullCodeBlock
+                title={c.kind === 'method' ? '改动后完整方法' : '改动后完整文件'}
+                tag={`head @ ${shortSha(meta.head)}`}
+                data={moreData.head}
+              />
+            )}
+            {!moreData.base && !moreData.head && <div className="diff-empty">没有可显示的完整代码。</div>}
+          </div>
+        )}
+
         {relationsBlock}
       </div>
 
       <div className="dr-foot">
-        <button type="button" className="ghost-btn" data-action="prev" disabled={!hasPrev} title="上一条变更" onClick={props.onPrev}>
-          ← 上一条
+        <button type="button" className="ghost-btn" data-action="prev" disabled={!hasPrev} title="上一节点" onClick={props.onPrev}>
+          ← 上一节点
         </button>
         <span className="dr-pos">
-          <b>{idx + 1}</b> / {seq.length}
+          <b>{idx + 1}</b> / {navTotal}
           <span className="esc-hint">Esc</span>
         </span>
-        <button type="button" className="ghost-btn" data-action="next" disabled={!hasNext} title="下一条变更" onClick={props.onNext}>
-          下一条 →
+        <button type="button" className="ghost-btn" data-action="next" disabled={!hasNext} title="下一节点" onClick={props.onNext}>
+          下一节点 →
         </button>
       </div>
     </>

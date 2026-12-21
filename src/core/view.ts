@@ -61,6 +61,7 @@ export function buildViewModel(bundle: AnalysisBundle, baseConfig: EffectiveConf
   const sessionExpanded = new Set(session.expandedEntryIds ?? []);
   const revealedChangeIds = new Set(session.revealedChangeIds ?? []);
   const revealedCallerCandidates = new Set(session.revealedCallerIds ?? []);
+  const tempExcludeCandidates = new Set(session.excludedChangeIds ?? []);
 
   const nodesById = new Map<string, MethodNode>();
   for (const n of bundle.nodes) nodesById.set(n.id, n);
@@ -145,6 +146,13 @@ export function buildViewModel(bundle: AnalysisBundle, baseConfig: EffectiveConf
   const excludedChangeIds = sortByChangeOrder(excludedChangeMap.keys());
   const excludedChangeIdSet = new Set(excludedChangeIds);
 
+  /* ------------------------------ 本次会话临时排除的单个变更对象 ------------------------------ */
+  const tempExcludedIds = sortByChangeOrder(
+    [...tempExcludeCandidates].filter((id) => changesById.has(id) && !excludedChangeIdSet.has(id)),
+  );
+  const tempExcludedIdSet = new Set(tempExcludedIds);
+  const hiddenChangeIdSet = new Set<string>([...excludedChangeIdSet, ...tempExcludedIdSet]);
+
   /* ------------------------------ 排除：asUpstream ------------------------------ */
   const upstreamCache = new Map<string, { matched: boolean; pattern?: string; path?: string }>();
   const upstreamMatch = (nodeId: string): { matched: boolean; pattern?: string; path?: string } => {
@@ -169,7 +177,7 @@ export function buildViewModel(bundle: AnalysisBundle, baseConfig: EffectiveConf
 
   /* ------------------------------ 种子集合 C 与孤立判定 ------------------------------ */
   const methodChangeList = bundle.changes.filter((c) => c.kind === 'method' && c.nodeId && nodesById.has(c.nodeId));
-  const cAll = methodChangeList.filter((c) => !excludedChangeIdSet.has(c.id)).map((c) => c.nodeId!);
+  const cAll = methodChangeList.filter((c) => !hiddenChangeIdSet.has(c.id)).map((c) => c.nodeId!);
   const cAllSet = new Set(cAll);
   const cMain = new Set<string>();
   for (const c of cAll) {
@@ -632,7 +640,7 @@ export function buildViewModel(bundle: AnalysisBundle, baseConfig: EffectiveConf
   /* ------------------------------ 可见节点 / 边 ------------------------------ */
   const nonExcludedChangeByNode = new Map<string, ChangeObject>();
   for (const [nodeId, c] of methodChangeByNode) {
-    if (!excludedChangeIdSet.has(c.id)) nonExcludedChangeByNode.set(nodeId, c);
+    if (!hiddenChangeIdSet.has(c.id)) nonExcludedChangeByNode.set(nodeId, c);
   }
 
   const visibleGroupByRoot = new Map<string, VisibleGroupDraft[]>();
@@ -720,8 +728,8 @@ export function buildViewModel(bundle: AnalysisBundle, baseConfig: EffectiveConf
     for (const e of unionIn.get(id) ?? []) {
       const other = e.from;
       if (!nodesById.has(other)) continue;
+      // 被排除的上游调用方不进入关系列表，也不提供临时展开入口
       if (Vvis.has(other)) upstream.push(makeRelation(other, e, false));
-      else if (!V0.has(other) && upstreamMatch(other).matched) upstream.push(makeRelation(other, e, true));
     }
     const downstream: ViewRelation[] = [];
     for (const e of unionOut.get(id) ?? []) {
@@ -781,7 +789,8 @@ export function buildViewModel(bundle: AnalysisBundle, baseConfig: EffectiveConf
       nodeIds: g.nodeIds,
     });
   }
-  for (const h of hiddenEntries) entries.push(h);
+  // 被排除的上游入口不进入入口列表（也不提供临时展开选项）
+  void hiddenEntries;
   const stateRank: Record<EntryGroup['state'], number> = { expanded: 0, folded: 1, hidden: 2 };
   entries.sort((a, b) => {
     const c = finalById.get(a.id) ?? null;
@@ -793,12 +802,12 @@ export function buildViewModel(bundle: AnalysisBundle, baseConfig: EffectiveConf
 
   /* ------------------------------ 孤立区与变更列表 ------------------------------ */
   const tempRevealedExcluded = sortByChangeOrder(
-    [...revealedChangeIds].filter((id) => excludedChangeIdSet.has(id) && changesById.has(id)),
+    [...revealedChangeIds].filter((id) => excludedChangeIdSet.has(id) && !tempExcludedIdSet.has(id) && changesById.has(id)),
   );
   const tempRevealedExcludedSet = new Set(tempRevealedExcluded);
   const normalIsolatedIds = sortByChangeOrder([
-    ...cIso.map((nodeId) => methodChangeByNode.get(nodeId)?.id).filter((x): x is string => !!x && !excludedChangeIdSet.has(x)),
-    ...bundle.changes.filter((c) => c.kind === 'nonmethod' && !excludedChangeIdSet.has(c.id)).map((c) => c.id),
+    ...cIso.map((nodeId) => methodChangeByNode.get(nodeId)?.id).filter((x): x is string => !!x && !hiddenChangeIdSet.has(x)),
+    ...bundle.changes.filter((c) => c.kind === 'nonmethod' && !hiddenChangeIdSet.has(c.id)).map((c) => c.id),
   ]);
   const isolatedIds = [...normalIsolatedIds, ...tempRevealedExcluded];
   const isolated = isolatedIds.map((id) => changesById.get(id)!).filter(Boolean);
@@ -812,6 +821,7 @@ export function buildViewModel(bundle: AnalysisBundle, baseConfig: EffectiveConf
   }
   const displayedChangeIds = new Set<string>();
   for (const c of bundle.changes) {
+    if (tempExcludedIdSet.has(c.id)) continue;
     if (!excludedChangeIdSet.has(c.id) || tempRevealedExcludedSet.has(c.id)) displayedChangeIds.add(c.id);
   }
   let add = 0;
@@ -824,7 +834,7 @@ export function buildViewModel(bundle: AnalysisBundle, baseConfig: EffectiveConf
   const graphChangeIds = sortByChangeOrder(
     [...cMain].map((nodeId) => methodChangeByNode.get(nodeId)?.id).filter((x): x is string => !!x),
   );
-  const excludedNotRevealed = excludedChangeIds.filter((id) => !tempRevealedExcludedSet.has(id));
+  const excludedNotRevealed = excludedChangeIds.filter((id) => !tempRevealedExcludedSet.has(id) && !tempExcludedIdSet.has(id));
 
   const diagnostics = { errors: 0, warnings: 0, infos: 0 };
   for (const d of bundle.diagnostics) {
@@ -844,6 +854,7 @@ export function buildViewModel(bundle: AnalysisBundle, baseConfig: EffectiveConf
       expandedEntryIds: uniqueSorted(session.expandedEntryIds ?? []),
       revealedCallerIds: sortByNodeKey(tempRevealed),
       revealedChangeIds: tempRevealedExcluded,
+      excludedChangeIds: tempExcludedIds,
       expandAllEntries: expandAll,
     },
     nodes,
@@ -857,6 +868,7 @@ export function buildViewModel(bundle: AnalysisBundle, baseConfig: EffectiveConf
       isolated: normalIsolatedIds,
       excluded: excludedNotRevealed,
       revealedExcluded: tempRevealedExcluded,
+      tempExcluded: tempExcludedIds,
     },
     excluded: {
       changes: excludedChangeIds.length,
@@ -872,6 +884,7 @@ export function buildViewModel(bundle: AnalysisBundle, baseConfig: EffectiveConf
       isolatedCount: isolated.length,
       excludedChanges: excludedChangeIds.length,
       excludedCallers: allHiddenCallerIds.size,
+      tempExcluded: tempExcludedIds.length,
     },
     budget: {
       overBudget,

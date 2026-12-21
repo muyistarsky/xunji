@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { LineCounter, isMap, isScalar, isSeq, parseDocument } from 'yaml';
 import { hashOf } from './canonical.js';
@@ -14,15 +15,47 @@ export class ConfigError extends Error {
   }
 }
 
+/** Java 项目的默认排除规则：测试目录既不算变更对象，也不算上游调用方。 */
+export const DEFAULT_EXCLUDE_PATTERNS = ['**/test/**'];
+
 export function defaultConfig(): EffectiveConfig {
   return {
     version: 1,
     exclude: {
-      asUpstream: { enabled: true, patterns: [] },
-      asChanged: { enabled: true, patterns: [] },
+      asUpstream: { enabled: true, patterns: [...DEFAULT_EXCLUDE_PATTERNS] },
+      asChanged: { enabled: true, patterns: [...DEFAULT_EXCLUDE_PATTERNS] },
     },
     view: { upstreamDepth: 2 },
   };
+}
+
+/**
+ * 软件数据目录：项目配置、最近记录等写在软件自己的目录，而不是被分析的仓库里。
+ * 可用 RGRAPH_DATA_DIR 覆盖（测试 / 演示用）；Electron 会显式传入 app.getPath('userData')。
+ */
+export function defaultDataDir(): string {
+  const env = (process.env.RGRAPH_DATA_DIR ?? '').trim();
+  if (env) return path.resolve(env);
+  if (process.platform === 'win32') {
+    const appdata = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
+    return path.join(appdata, 'xuji-review');
+  }
+  if (process.platform === 'darwin') return path.join(os.homedir(), 'Library', 'Application Support', 'xuji-review');
+  return path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'xuji-review');
+}
+
+/** 每个仓库一份配置：<dataDir>/projects/<仓库名>-<路径哈希>.yml（大小写不敏感平台按小写路径区分）。 */
+export function projectConfigFile(repoRoot: string, dataDir = defaultDataDir()): string {
+  const abs = path.resolve(repoRoot);
+  const key = hashOf({ repo: process.platform === 'win32' ? abs.toLowerCase() : abs }).slice(0, 12);
+  const base = path.basename(abs).replace(/[^\w.-]+/g, '_').slice(0, 40) || 'repo';
+  return path.join(dataDir, 'projects', `${base}-${key}.yml`);
+}
+
+export function resolveConfigPath(repoRoot: string, configPath?: string | null, dataDir?: string): string {
+  const custom = (configPath ?? '').trim();
+  if (custom) return path.isAbsolute(custom) ? custom : path.resolve(repoRoot, custom);
+  return projectConfigFile(repoRoot, dataDir);
 }
 
 function lineOfLineCounter(lc: LineCounter, offset: number): number {
@@ -133,17 +166,32 @@ function parseRuleGroup(node: any, groupName: string, lineAt: (offset: number | 
 export interface LoadedConfig {
   config: EffectiveConfig;
   source: 'file' | 'default';
+  /** 实际配置文件的绝对路径（软件数据目录下，或显式指定的路径） */
   configPath: string;
+  filePath: string;
 }
 
-export function loadConfig(repoRoot: string, configPath: string): LoadedConfig {
-  const abs = path.isAbsolute(configPath) ? configPath : path.join(repoRoot, configPath);
+export function loadConfig(repoRoot: string, configPath?: string | null, opts: { dataDir?: string } = {}): LoadedConfig {
+  const abs = resolveConfigPath(repoRoot, configPath, opts.dataDir);
   if (!fs.existsSync(abs)) {
-    return { config: defaultConfig(), source: 'default', configPath };
+    return { config: defaultConfig(), source: 'default', configPath: abs, filePath: abs };
   }
   const text = fs.readFileSync(abs, 'utf8');
   const config = parseConfigText(text);
-  return { config, source: 'file', configPath };
+  return { config, source: 'file', configPath: abs, filePath: abs };
+}
+
+/** 把配置写回软件数据目录（或显式指定的路径）。返回写入的绝对路径。 */
+export function saveConfig(
+  repoRoot: string,
+  config: EffectiveConfig,
+  configPath?: string | null,
+  opts: { dataDir?: string } = {},
+): string {
+  const abs = resolveConfigPath(repoRoot, configPath, opts.dataDir);
+  fs.mkdirSync(path.dirname(abs), { recursive: true });
+  fs.writeFileSync(abs, configToYaml(config), 'utf8');
+  return abs;
 }
 
 /** 把 CLI 追加的 glob 合并进配置（追加，不替换文件配置）。 */

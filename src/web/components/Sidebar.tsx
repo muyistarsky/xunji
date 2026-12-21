@@ -14,9 +14,10 @@ interface SidebarProps {
   onTab: (t: SidebarTab) => void;
   onOpenChange: (id: string) => void;
   onEntryClick: (entry: EntryGroup) => void;
-  onToggleCaller: (nodeId: string, reveal: boolean, highlight: boolean) => void;
   onRevealChanges: (ids: string[]) => void;
   onHideChanges: (ids: string[]) => void;
+  onExcludeChange: (id: string) => void;
+  onRestoreChange: (id: string) => void;
 }
 
 interface FileGroup {
@@ -69,18 +70,34 @@ function PatternCode({ patterns }: { patterns: string[] }) {
   );
 }
 
+function baseName(p: string): string {
+  const parts = p.split('/');
+  return parts[parts.length - 1] || p;
+}
+
+/** 文件分组头只显示文件名，悬浮时通过 title 显示完整路径。 */
 function FileHead({ group }: { group: FileGroup }) {
   return (
-    <div className="file-head">
+    <div className="file-head" title={group.file}>
       <span className="file-badge">{fileBadge(group.file)}</span>
       <span className="file-path" title={group.file}>
-        {group.file}
+        {baseName(group.file)}
       </span>
       <span className="file-stat">
         <StatInline add={group.add} del={group.del} />
       </span>
     </div>
   );
+}
+
+/** 变更行显示方法名（而不是文件名）；构造器显示为「类名 构造器」。 */
+function changeShortName(c: ChangeObject): string {
+  if (c.kind === 'method') {
+    if (c.name === '<init>') return `${c.owner.split('.').pop() ?? c.owner} 构造器`;
+    return c.name;
+  }
+  if (c.ownerKind.includes('未解析文件')) return '非 Java 文件变更';
+  return c.display || c.label;
 }
 
 function lineLabel(c: { lineRange: [number, number] }): string {
@@ -131,25 +148,75 @@ export function Sidebar(props: SidebarProps) {
       }
     }
     return (
-      <button
-        key={c.id}
-        type="button"
-        className={`item-row${isolated ? ' iso-row' : ''}${extraCls}${active ? ' active' : ''}`}
-        data-change={c.id}
-        title={`查看 ${c.display} 的 diff`}
-        onClick={() => onOpenChange(c.id)}
-      >
-        <span className={`glyph ${glyphCls}`}>{glyph}</span>
-        <span className="row-main">
-          <span className="row-name">{isolated && c.kind !== 'method' ? c.label : c.display}</span>
-          <span className={`row-meta${meta.warn ? ' warn' : ''}`}>{meta.text}</span>
-        </span>
-        <span className="row-side">
-          <StatInline add={c.stats.add} del={c.stats.del} />
-        </span>
-      </button>
+      <div className="change-row-wrap" key={c.id}>
+        <button
+          type="button"
+          className={`item-row has-exclude${isolated ? ' iso-row' : ''}${extraCls}${active ? ' active' : ''}`}
+          data-change={c.id}
+          title={`查看 ${c.display} 的 diff（${c.path}）`}
+          onClick={() => onOpenChange(c.id)}
+        >
+          <span className={`glyph ${glyphCls}`}>{glyph}</span>
+          <span className="row-main">
+            <span className="row-name">{changeShortName(c)}</span>
+            <span className={`row-meta${meta.warn ? ' warn' : ''}`}>{meta.text}</span>
+          </span>
+          <span className="row-side">
+            <StatInline add={c.stats.add} del={c.stats.del} />
+          </span>
+        </button>
+        <button
+          type="button"
+          className="row-exclude-btn"
+          data-action="exclude-change"
+          data-change-id={c.id}
+          title="临时排除此变更对象（仅本次会话，不写入排除配置）"
+          onClick={(e) => {
+            e.stopPropagation();
+            props.onExcludeChange(c.id);
+          }}
+        >
+          排除
+        </button>
+      </div>
     );
   };
+
+  const tempExcludedChanges = vm.changeLists.tempExcluded
+    .map((id) => byId.get(id))
+    .filter((c): c is ChangeObject => !!c);
+  const tempExcludedCard = tempExcludedChanges.length > 0 && (
+    <div className="excluded-card temp-excluded" data-temp-excluded>
+      <div className="excl-title">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" aria-hidden="true">
+          <circle cx="8" cy="8" r="5.7" />
+          <path d="M4 8h8" />
+        </svg>
+        本次临时排除 {tempExcludedChanges.length} 个变更对象
+      </div>
+      {tempExcludedChanges.map((c) => (
+        <div className="temp-excl-row" key={c.id}>
+          <span className="temp-excl-main">
+            <span className="row-name">{changeShortName(c)}</span>
+            <span className="row-meta">
+              {c.simpleFile}:{lineLabel(c)}
+            </span>
+          </span>
+          <button
+            type="button"
+            className="mini-btn"
+            data-action="restore-change"
+            data-change-id={c.id}
+            title="恢复该变更对象（仅本次会话）"
+            onClick={() => props.onRestoreChange(c.id)}
+          >
+            恢复
+          </button>
+        </div>
+      ))}
+      <div className="excl-hint">仅本次分析会话有效，不写入排除配置；重绘后已从视图与统计中移除。</div>
+    </div>
+  );
 
   const excludedGroups = groupByFile(vm.changeLists.excluded, byId);
   const revealedGroups = groupByFile(vm.changeLists.revealedExcluded, byId);
@@ -171,6 +238,8 @@ export function Sidebar(props: SidebarProps) {
           {g.list.map((c) => changeRow(c))}
         </div>
       ))}
+
+      {tempExcludedCard}
 
       {excludedGroups.map((g) => {
         const pats = matchedPatterns(config.exclude.asChanged.patterns, g.file);
@@ -226,9 +295,7 @@ export function Sidebar(props: SidebarProps) {
               >
                 收起
               </button>
-              <span className="excl-hint">
-                不改写 <code>.review-graph.yml</code>
-              </span>
+              <span className="excl-hint">仅本次会话有效，不写入排除配置</span>
             </div>
           </div>
         );
@@ -295,7 +362,7 @@ export function Sidebar(props: SidebarProps) {
   const entriesBody = (
     <>
       <div className="side-intro">
-        入口 = 并集图中没有上游调用方的节点；不预设入口类型。点击入口可高亮其到变更方法的完整路径。
+        入口 = 并集图中没有上游调用方的节点；不预设入口类型。点击入口会高亮其到变更方法的完整路径，同时可查看入口代码、可达变更对象与其 diff。
       </div>
 
       <div className="section-head">
@@ -328,10 +395,7 @@ export function Sidebar(props: SidebarProps) {
           </div>
           <div className="entry-list entry-section">
             {hiddenEntries.map((entry) => (
-              <div
-                key={entry.id}
-                className={`excl-row${highlightRoot === entry.rootNodeId ? ' is-hl' : ''}`}
-              >
+              <div key={entry.id} className="excl-row">
                 <div className="excl-row-main">
                   <div className="row-name" title={entry.label}>
                     {entry.label}
@@ -340,21 +404,11 @@ export function Sidebar(props: SidebarProps) {
                     调用图上游调用方 · 匹配 <PatternCode patterns={entry.excludedBy ?? []} />
                   </div>
                 </div>
-                <button
-                  type="button"
-                  className="mini-btn primary"
-                  data-action="toggle-test"
-                  data-test={entry.rootNodeId}
-                  onClick={() => props.onToggleCaller(entry.rootNodeId, true, true)}
-                >
-                  临时展开
-                </button>
               </div>
             ))}
           </div>
           <div className="side-hint">
-            匹配 <PatternCode patterns={hiddenPatterns} /> 的调用方不参与默认反向遍历。临时展开只影响当前会话，不写回{' '}
-            <code>.review-graph.yml</code>。
+            匹配 <PatternCode patterns={hiddenPatterns} /> 的调用方不参与反向遍历，也不出现在入口列表，不提供临时展开。
           </div>
         </>
       ) : !vm.effective.asUpstream ? (
@@ -362,9 +416,10 @@ export function Sidebar(props: SidebarProps) {
           <strong>上游排除规则已关闭。</strong> 被排除的上游调用方已作为普通入口直接显示在画布中。
         </div>
       ) : (
-        <div className="info-card">
-          <strong>上游排除规则已开启，但没有模式命中当前仓库中的上游调用方。</strong>{' '}
-          已展开的入口直接显示在画布中。
+        <div className="side-hint">
+          上游排除规则已开启（<PatternCode patterns={config.exclude.asUpstream.patterns} />）：匹配的调用方不参与反向遍历，
+          {vm.excluded.callers > 0 ? `当前有 ${vm.excluded.callers} 个上游调用方被排除，` : ''}
+          不会出现在入口列表，也不提供临时展开。
         </div>
       )}
     </>
@@ -376,8 +431,9 @@ export function Sidebar(props: SidebarProps) {
   const isolatedBody = (
     <>
       <div className="side-intro">
-        没有参与任何反向调用链路的变更。按文件分组列出，点击同样打开 diff；非方法变更不会被丢弃。
+        没有参与任何反向调用链路的变更。按文件分组列出，点击同样打开 diff；非方法变更与非 Java 文件不会被丢弃。
       </div>
+      {tempExcludedCard}
       {revealedIds.length > 0 && (
         <div className="info-card temp">
           <span>
@@ -407,7 +463,7 @@ export function Sidebar(props: SidebarProps) {
       ))}
       {isolatedGroups.length === 0 && <div className="rel-empty">当前没有孤立变更。</div>}
       <div className="side-note">
-        非方法变更包括 package / import、静态常量、配置和类型定义等。它们没有方法节点，因此不进入上游链路，但仍在此完整保留 diff。
+        非方法变更包括静态常量、字段、类型定义、注解以及非 Java 文件（如 <code>.yml</code>、<code>.properties</code>）等。它们没有方法节点，因此不进入上游链路，但仍在此完整保留 diff 并可查看完整代码。
       </div>
     </>
   );
@@ -447,8 +503,8 @@ export function Sidebar(props: SidebarProps) {
       <div className="sidebar-foot">
         <span className="foot-dot" />
         <span>确定性分析 · 本地运行 · 不调用 LLM</span>
-        <span className="foot-note" title={bundle.configPath}>
-          {bundle.configSource === 'file' ? bundle.configPath : '默认配置'}
+        <span className="foot-note" title={bundle.configPath || '尚未保存项目配置（使用默认配置）'}>
+          {bundle.configSource === 'file' ? bundle.configPath : '默认配置（尚未保存）'}
         </span>
       </div>
     </aside>

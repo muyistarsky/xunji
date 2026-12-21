@@ -184,6 +184,8 @@ button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
   background-size:24px 24px;background-position:0 0;
 }
 .viewport.dragging{cursor:grabbing}
+.graph-wrap,.viewport{user-select:none;-webkit-user-select:none}
+.viewport.dragging *{cursor:grabbing!important}
 .world{position:absolute;left:0;top:0;width:1200px;height:720px;transform-origin:0 0;will-change:transform}
 #edge-layer{position:absolute;left:0;top:0;width:1200px;height:720px;overflow:visible;pointer-events:none}
 #label-layer,#overlay-layer{position:absolute;inset:0;pointer-events:none}
@@ -718,3 +720,25 @@ button.rel-row:hover{background:#fff;border-color:var(--border)}
   .launch-swap{justify-self:start}
   .recent-path{display:none}
 }
+
+/* ============ 本轮改造补充样式 ============ */
+.change-row-wrap{position:relative}
+.item-row.has-exclude{padding-right:46px}
+.row-exclude-btn{
+  position:absolute;right:6px;top:50%;transform:translateY(-50%);
+  height:22px;padding:0 7px;border-radius:6px;border:1px solid var(--border);background:var(--surface);
+  font-size:9.6px;font-weight:650;color:var(--muted);white-space:nowrap;transition:background .13s,border-color .13s,color .13s;
+}
+.row-exclude-btn:hover{border-color:#E0B7B0;background:#FDF4F2;color:#8E2B22}
+.excluded-card.temp-excluded{border-style:solid;border-color:#D8C6A6;background:#FAF7F0}
+.temp-excl-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 0;border-top:1px dashed rgba(168,135,80,.25)}
+.temp-excl-row:first-of-type{border-top:none;margin-top:4px}
+.temp-excl-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+.temp-excl-main .row-name{font-size:10.8px}
+.temp-excl-main .row-meta{font-size:9.6px;color:var(--muted)}
+.more-code-bar{display:flex;align-items:center;gap:9px;margin-top:10px;flex-wrap:wrap}
+.more-code-hint{font-size:10px;color:var(--muted);line-height:1.5}
+.more-code{margin-top:12px}
+.more-code-wrap{margin-top:8px}
+.more-code-note{margin-top:7px;font-size:9.8px;color:var(--muted)}
+.diff-more{display:flex;align-items:center;gap:8px}

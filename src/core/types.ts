@@ -131,7 +131,7 @@ export interface ChangeObject {
 
 export interface MethodSource {
   nodeId: string;
-  side: 'head';
+  side: 'base' | 'head';
   path: string;
   startLine: number;
   endLine: number;
@@ -286,6 +286,7 @@ export interface ViewModelStats {
   isolatedCount: number;
   excludedChanges: number;
   excludedCallers: number;
+  tempExcluded: number;
 }
 
 export interface ViewModel {
@@ -296,6 +297,8 @@ export interface ViewModel {
     expandedEntryIds: string[];
     revealedCallerIds: string[];
     revealedChangeIds: string[];
+    /** 本次会话临时排除的变更对象（不写入配置） */
+    excludedChangeIds: string[];
     expandAllEntries: boolean;
   };
   nodes: ViewModelNode[];
@@ -309,6 +312,8 @@ export interface ViewModel {
     isolated: string[];
     excluded: string[];
     revealedExcluded: string[];
+    /** 用户在本次会话中手动临时排除的变更对象 */
+    tempExcluded: string[];
   };
   excluded: {
     changes: number;
@@ -340,6 +345,7 @@ export interface ViewSession {
   expandedEntryIds?: string[];
   revealedCallerIds?: string[];
   revealedChangeIds?: string[];
+  excludedChangeIds?: string[];
   expandAllEntries?: boolean;
 }
 

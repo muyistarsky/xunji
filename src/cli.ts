@@ -28,7 +28,8 @@ program
   .description('分析 commit range，生成 canonical AnalysisBundle')
   .requiredOption('--repo <dir>', 'Git 仓库目录')
   .requiredOption('--range <range>', '提交范围：main...HEAD（三点，以 merge-base 为 base）或 A..B（两点）')
-  .option('--config <path>', '配置文件路径（相对仓库根）', '.review-graph.yml')
+  .option('--config <path>', '显式指定配置文件（默认使用软件数据目录下的项目配置）')
+  .option('--data-dir <dir>', '软件数据目录（默认 %APPDATA%/xuji-review 或 RGRAPH_DATA_DIR）')
   .option('--out <path>', 'bundle 输出路径（- 表示写到 stdout）', '.review-graph/bundle.json')
   .option('--exclude-upstream-glob <glob>', '追加到 exclude.asUpstream（可重复）', collect, [] as string[])
   .option('--exclude-changed-glob <glob>', '追加到 exclude.asChanged（可重复）', collect, [] as string[])
@@ -43,6 +44,7 @@ program
         repo,
         range: opts.range,
         configPath: opts.config,
+        dataDir: opts.dataDir,
         cliOverrides: {
           excludeUpstreamGlobs: opts.excludeUpstreamGlob,
           excludeChangedGlobs: opts.excludeChangedGlob,
@@ -76,7 +78,7 @@ program
           `范围 ${b.meta.range}  base ${shortHash(b.meta.base)} → head ${shortHash(b.meta.head)}`,
           `变更 ${b.changes.length} 项（方法 ${methodChanges} · 非方法 ${nonmethodChanges}） +${add} −${del}`,
           `调用图 ${b.nodes.length} 节点 / ${b.edges.length} 边 · 诊断 ${b.diagnostics.length} 条（error ${errors} / warning ${warnings}）`,
-          `配置 ${res.configPath}（${res.configSource === 'file' ? '文件' : '默认空配置'}）· configHash ${b.meta.configHash.slice(0, 12)} · inputHash ${b.meta.inputHash.slice(0, 12)}`,
+          `配置 ${res.configPath}（${res.configSource === 'file' ? '文件' : '默认配置'}）· configHash ${b.meta.configHash.slice(0, 12)} · inputHash ${b.meta.inputHash.slice(0, 12)}`,
           `bundle 已写入 ${path.relative(process.cwd(), outPath) || outPath}（${(text.length / 1024).toFixed(1)} KB，${Date.now() - started} ms）`,
         ];
         process.stdout.write(lines.join('\n') + '\n');
@@ -93,7 +95,7 @@ program
   });
 
 function res_config_label(p: string): string {
-  return p || '.review-graph.yml';
+  return p || '项目配置';
 }
 
 function collect(value: string, previous: string[]): string[] {
@@ -108,6 +110,7 @@ program
   .option('--port <port>', '端口（默认 4173）', '4173')
   .option('--host <host>', '监听地址（默认 127.0.0.1）', '127.0.0.1')
   .option('--repo <dir>', '仓库目录（用于 /api/source 读取快照缓存；默认从 bundle 位置推断）')
+  .option('--data-dir <dir>', '软件数据目录（保存排除配置用；默认 %APPDATA%/xuji-review）')
   .action(async (opts) => {
     const port = Number(opts.port);
     if (!Number.isInteger(port) || port <= 0 || port > 65535) fail(`非法端口：${opts.port}`);
@@ -115,6 +118,7 @@ program
       const running = await startServer({
         bundlePath: opts.bundle,
         repo: opts.repo,
+        dataDir: opts.dataDir,
         host: opts.host,
         port,
       });

@@ -165,8 +165,17 @@ export function GraphCanvas(props: GraphCanvasProps) {
       e.preventDefault();
       zoomAt(e.clientX, e.clientY, Math.exp(-e.deltaY * 0.0012));
     };
+    const onSelectStart = (e: Event): void => {
+      const t = e.target as Element | null;
+      if (t && typeof t.closest === 'function' && t.closest('input,textarea,[contenteditable]')) return;
+      e.preventDefault();
+    };
     el.addEventListener('wheel', onWheel, { passive: false });
-    return () => el.removeEventListener('wheel', onWheel);
+    el.addEventListener('selectstart', onSelectStart);
+    return () => {
+      el.removeEventListener('wheel', onWheel);
+      el.removeEventListener('selectstart', onSelectStart);
+    };
   }, [zoomAt]);
 
   /* 窗口尺寸变化 → 重新适应 */
@@ -187,6 +196,10 @@ export function GraphCanvas(props: GraphCanvasProps) {
     if (e.button !== 0) return;
     const t = e.target as Element;
     if (t.closest('.node,button,.boundary-chip,.collapse-chip,.cycle-pill,.elabel')) return;
+    // 阻止浏览器把空白处按下当作文本选择的起点（否则拖动会变成选字）
+    e.preventDefault();
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed) sel.removeAllRanges();
     dragRef.current = {
       sx: e.clientX,
       sy: e.clientY,

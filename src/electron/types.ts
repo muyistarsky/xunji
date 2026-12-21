@@ -27,6 +27,8 @@ export interface RepoPick {
   defaultBase: string;
   defaultChanged: string;
   hasConfig: boolean;
+  /** 项目配置（软件数据目录下）的绝对路径 */
+  configPath: string;
   isGit: boolean;
   error?: string;
 }
@@ -38,6 +40,8 @@ export interface AnalyzeRequest {
   /** 变更分支 */
   changed: string;
   configPath?: string;
+  /** 软件数据目录（项目配置所在目录）；不传则使用环境变量 / 默认数据目录 */
+  dataDir?: string;
   excludeUpstreamGlobs?: string[];
   excludeChangedGlobs?: string[];
 }

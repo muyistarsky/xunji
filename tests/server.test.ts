@@ -120,7 +120,7 @@ function testBundle(): AnalysisBundle {
         view: { upstreamDepth: 2 },
       },
       configSource: 'file',
-      configPath: '.review-graph.yml',
+      configPath: path.join(workRoot, 'data', 'projects', 'repo.yml'),
     },
     changes: [c1, c2],
     nodes: [m0, m1],
@@ -148,7 +148,7 @@ beforeAll(async () => {
   fs.mkdirSync(snapDir, { recursive: true });
   fs.writeFileSync(path.join(snapDir, 'A.java'), SOURCE_A, 'utf8');
 
-  running = await startServer({ bundlePath, repo: repoDir, webDir, port: 0 });
+  running = await startServer({ bundlePath, repo: repoDir, webDir, port: 0, dataDir: path.join(workRoot, 'data') });
 });
 
 afterAll(async () => {
@@ -184,7 +184,7 @@ describe('本地只读服务 /api/bundle', () => {
     expect(body.diagnostics).toHaveLength(1);
     expect(body.config.exclude.asChanged.patterns).toEqual(['**/generated/**']);
     expect(body.configSource).toBe('file');
-    expect(body.configPath).toBe('.review-graph.yml');
+    expect(body.configPath).toBe(path.join(workRoot, 'data', 'projects', 'repo.yml'));
   });
 });
 
@@ -196,7 +196,7 @@ describe('本地只读服务 /api/view', () => {
     // 节点按 key（path#Owner.name）排序：src/A.java 在 src/R.java 之前
     expect(vm.nodes.map((n: any) => n.id)).toEqual(['m1', 'm0']);
     expect(vm.stats).toMatchObject({ nodes: 2, edges: 1, add: 1, del: 1, methodsInGraph: 1, isolatedCount: 0 });
-    expect(vm.changeLists).toEqual({ graph: ['c1'], isolated: [], excluded: ['c2'], revealedExcluded: [] });
+    expect(vm.changeLists).toEqual({ graph: ['c1'], isolated: [], excluded: ['c2'], revealedExcluded: [], tempExcluded: [] });
     expect(vm.effective.asChanged).toBe(true);
   });
 
@@ -206,7 +206,7 @@ describe('本地只读服务 /api/view', () => {
     const vm = await res.json();
     expect(vm.effective.revealedChangeIds).toEqual(['c2']);
     expect(vm.effective.upstreamDepth).toBe(1);
-    expect(vm.changeLists).toEqual({ graph: ['c1'], isolated: [], excluded: [], revealedExcluded: ['c2'] });
+    expect(vm.changeLists).toEqual({ graph: ['c1'], isolated: [], excluded: [], revealedExcluded: ['c2'], tempExcluded: [] });
     expect(vm.isolated.map((c: any) => c.id)).toEqual(['c2']);
   });
 
@@ -314,6 +314,62 @@ describe('本地只读服务 /api/source', () => {
     } finally {
       fs.writeFileSync(cacheFile, original, 'utf8');
     }
+  });
+});
+
+describe('本地只读服务 /api/lines', () => {
+  it('从快照缓存按行读取指定区间', async () => {
+    const res = await fetch(`${running.url}/api/lines?path=src/A.java&side=head&start=1&end=2`);
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body).toMatchObject({ path: 'src/A.java', side: 'head', startLine: 1, endLine: 2, totalLines: 5 });
+    expect(body.lines).toEqual([
+      { n: 1, code: 'public class A {' },
+      { n: 2, code: '  void run() {' },
+    ]);
+  });
+
+  it('未知文件返回 404 source-unavailable', async () => {
+    const res = await fetch(`${running.url}/api/lines?path=src/Nope.java&side=head&start=1&end=2`);
+    expect(res.status).toBe(404);
+    expect((await res.json()).error).toBe('source-unavailable');
+  });
+
+  it('路径穿越被拒绝', async () => {
+    const res = await fetch(`${running.url}/api/lines?path=../../secret.txt&side=head&start=1&end=2`);
+    expect(res.status).toBe(404);
+  });
+});
+
+describe('本地只读服务 /api/config', () => {
+  it('把配置草稿保存到软件数据目录下的项目配置并返回绝对路径', async () => {
+    const res = await post('/api/config', {
+      exclude: {
+        asUpstream: { enabled: true, patterns: ['**/test/**'] },
+        asChanged: { enabled: true, patterns: ['**/generated/**', '**/test/**'] },
+      },
+      view: { upstreamDepth: 3 },
+    });
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.saved).toBe(true);
+    expect(body.configSource).toBe('file');
+    expect(body.configPath).toContain(path.join('data', 'projects'));
+    expect(fs.existsSync(body.configPath)).toBe(true);
+    expect(body.config.exclude.asChanged.patterns).toEqual(['**/generated/**', '**/test/**']);
+    expect(body.config.view.upstreamDepth).toBe(3);
+    expect(fs.readFileSync(body.configPath, 'utf8')).toContain('upstreamDepth: 3');
+    // 保存后 /api/bundle 立即反映新配置
+    const b = await (await fetch(`${running.url}/api/bundle`)).json();
+    expect(b.configSource).toBe('file');
+    expect(b.configPath).toBe(body.configPath);
+    expect(b.config.exclude.asChanged.patterns).toEqual(['**/generated/**', '**/test/**']);
+  });
+
+  it('非法草稿返回 400 config-save-failed', async () => {
+    const res = await post('/api/config', { exclude: { asChanged: { enabled: true, patterns: [''] } } });
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toBe('config-save-failed');
   });
 });
 

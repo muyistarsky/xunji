@@ -303,6 +303,20 @@ export function readJavaSnapshot(repo: string, oid: string): SnapshotFile[] {
   return out;
 }
 
+/** 读取某个 commit 下指定路径的文件文本；不存在或为二进制时返回 null。 */
+export function readFileAtRevision(repo: string, oid: string, relPath: string): string | null {
+  const res = spawnSync('git', ['cat-file', '-p', `${oid}:${relPath}`], {
+    cwd: repo,
+    encoding: 'buffer',
+    maxBuffer: 64 * 1024 * 1024,
+    windowsHide: true,
+  });
+  if (res.status !== 0) return null;
+  const buf = res.stdout as Buffer;
+  if (buf.includes(0)) return null;
+  return buf.toString('utf8');
+}
+
 export function getGitDir(repo: string): string {
   return (git(repo, ['rev-parse', '--absolute-git-dir'], 'utf8') as string).trim();
 }

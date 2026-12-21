@@ -9,7 +9,16 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hashOf, sha256Hex } from './core/canonical.js';
-import { cloneConfig, defaultConfig } from './core/config.js';
+import {
+  cloneConfig,
+  configHash,
+  configToYaml,
+  defaultConfig,
+  defaultDataDir,
+  parseConfigText,
+  projectConfigFile,
+  saveConfig,
+} from './core/config.js';
 import { readSnapshotCacheFile } from './core/git.js';
 import type {
   AnalysisBundle,
@@ -28,6 +37,8 @@ export interface ServeOptions {
   repo?: string;
   /** 构建产物目录 dist/web；默认取模块同级的 web 目录 */
   webDir?: string;
+  /** 软件数据目录（项目配置保存位置）；默认 defaultDataDir() */
+  dataDir?: string;
   host?: string;
   port?: number;
 }
@@ -154,6 +165,7 @@ function sanitizeSession(body: any): ViewSession {
   if (Array.isArray(body.expandedEntryIds)) s.expandedEntryIds = body.expandedEntryIds.filter((x: unknown) => typeof x === 'string');
   if (Array.isArray(body.revealedCallerIds)) s.revealedCallerIds = body.revealedCallerIds.filter((x: unknown) => typeof x === 'string');
   if (Array.isArray(body.revealedChangeIds)) s.revealedChangeIds = body.revealedChangeIds.filter((x: unknown) => typeof x === 'string');
+  if (Array.isArray(body.excludedChangeIds)) s.excludedChangeIds = body.excludedChangeIds.filter((x: unknown) => typeof x === 'string');
   if (typeof body.expandAllEntries === 'boolean') s.expandAllEntries = body.expandAllEntries;
   if (body.exclude && typeof body.exclude === 'object') {
     const ex: NonNullable<ViewSession['exclude']> = {};
@@ -189,14 +201,23 @@ function mergeDraftConfig(base: EffectiveConfig, body: any): EffectiveConfig {
   return next;
 }
 
-function extractMethodSource(bundle: AnalysisBundle, gitDir: string | null, nodeId: string): { status: number; body: unknown } {
+function extractMethodSource(
+  bundle: AnalysisBundle,
+  gitDir: string | null,
+  nodeId: string,
+  sideReq: 'base' | 'head' = 'head',
+): { status: number; body: unknown } {
   const node = bundle.nodes.find((n) => n.id === nodeId);
   if (!node) return { status: 404, body: { error: 'not-found', message: `未知节点：${nodeId}` } };
-  const target = node.head ?? node.base;
+  const target = sideReq === 'base' ? node.base : node.head;
   if (!target) {
     return {
       status: 404,
-      body: { error: 'source-unavailable', message: '快照中未找到该方法 · fileHash 不匹配或快照已清理', diagnostic: 'source-unavailable' },
+      body: {
+        error: 'source-unavailable',
+        message: sideReq === 'base' ? '改动前版本不存在（新增方法）' : '快照中未找到该方法 · fileHash 不匹配或快照已清理',
+        diagnostic: 'source-unavailable',
+      },
     };
   }
   const unavailable = (): { status: number; body: unknown } => ({
@@ -209,7 +230,7 @@ function extractMethodSource(bundle: AnalysisBundle, gitDir: string | null, node
     },
   });
   if (!gitDir) return unavailable();
-  const oid = node.head ? bundle.meta.head : bundle.meta.base;
+  const oid = sideReq === 'base' ? bundle.meta.base : bundle.meta.head;
   const content = readSnapshotCacheFile(gitDir, oid, target.path);
   if (content === null) return unavailable();
   if (sha256Hex(content) !== target.fileHash) return unavailable();
@@ -218,14 +239,14 @@ function extractMethodSource(bundle: AnalysisBundle, gitDir: string | null, node
   const endLine = Math.min(lines.length, target.endLine);
   const text = lines.slice(startLine - 1, endLine).join('\n');
   const identicalInBase =
-    !!node.base && !!node.head
+    sideReq === 'head' && !!node.base && !!node.head
       ? node.base.fileHash === node.head.fileHash &&
         node.base.startLine === node.head.startLine &&
         node.base.endLine === node.head.endLine
       : false;
   const source: MethodSource = {
     nodeId,
-    side: 'head',
+    side: sideReq,
     path: target.path,
     startLine,
     endLine,
@@ -236,7 +257,12 @@ function extractMethodSource(bundle: AnalysisBundle, gitDir: string | null, node
   return { status: 200, body: source };
 }
 
-function bundleResponse(bundle: AnalysisBundle, baseConfig: EffectiveConfig): BundleResponse {
+function bundleResponse(
+  bundle: AnalysisBundle,
+  baseConfig: EffectiveConfig,
+  configSource: 'file' | 'default',
+  configPath: string,
+): BundleResponse {
   let add = 0;
   let del = 0;
   let methodChanges = 0;
@@ -262,8 +288,8 @@ function bundleResponse(bundle: AnalysisBundle, baseConfig: EffectiveConfig): Bu
     diagnostics: bundle.diagnostics,
     changes: bundle.changes,
     config: baseConfig,
-    configSource: bundle.meta.configSource ?? 'default',
-    configPath: bundle.meta.configPath ?? '.review-graph.yml',
+    configSource,
+    configPath,
   };
 }
 
@@ -282,19 +308,48 @@ const NO_BUNDLE = {
 };
 
 export function startServer(options: ServeOptions): Promise<RunningServer> {
+  const dataDir = options.dataDir ?? defaultDataDir();
   let bundle: AnalysisBundle | null = null;
   let baseConfig: EffectiveConfig = defaultConfig();
-  let gitDir: string | null = resolveGitDir(options.repo ? path.resolve(options.repo) : null);
+  let configSource: 'file' | 'default' = 'default';
+  let configFilePath = '';
+  let repoRoot: string | null = options.repo ? path.resolve(options.repo) : null;
+  let gitDir: string | null = resolveGitDir(repoRoot);
+
+  const resolveConfigFilePath = (loaded: AnalysisBundle, repo: string | null): string => {
+    const metaPath = (loaded.meta.configPath ?? '').trim();
+    if (metaPath) return path.isAbsolute(metaPath) ? metaPath : path.resolve(repo ?? '.', metaPath);
+    if (repo) return projectConfigFile(repo, dataDir);
+    return path.join(dataDir, 'projects', 'default.yml');
+  };
 
   const loadBundle = (bundlePath: string, repo?: string): AnalysisBundle => {
     const loaded = readBundleFile(bundlePath);
-    const nextRepo = repo ? path.resolve(repo) : findRepoRoot(path.dirname(path.resolve(bundlePath)));
+    const nextRepo = repo ? path.resolve(repo) : findRepoRoot(path.dirname(path.resolve(bundlePath))) ?? repoRoot;
     const nextGitDir = resolveGitDir(nextRepo);
     // 全部校验通过后再替换状态，避免失败时破坏当前视图
     bundle = loaded;
     baseConfig = loaded.meta.effectiveConfig ? cloneConfig(loaded.meta.effectiveConfig) : defaultConfig();
+    configSource = loaded.meta.configSource ?? (fs.existsSync(resolveConfigFilePath(loaded, nextRepo)) ? 'file' : 'default');
+    configFilePath = resolveConfigFilePath(loaded, nextRepo);
+    repoRoot = nextRepo;
     gitDir = nextGitDir;
     return loaded;
+  };
+
+  const saveCurrentConfig = (draft: EffectiveConfig): { config: EffectiveConfig; path: string } => {
+    if (!bundle || !repoRoot) throw new Error('尚未载入仓库分析结果，无法保存配置');
+    // 通过 YAML 往返校验（模式合法性、重复、字段范围等）
+    const validated = parseConfigText(configToYaml(draft));
+    const abs = saveConfig(repoRoot, validated, configFilePath, { dataDir });
+    baseConfig = validated;
+    configSource = 'file';
+    configFilePath = abs;
+    bundle.meta.effectiveConfig = validated;
+    bundle.meta.configSource = 'file';
+    bundle.meta.configPath = abs;
+    bundle.meta.configHash = configHash(validated);
+    return { config: validated, path: abs };
   };
 
   if (options.bundlePath !== undefined) {
@@ -319,7 +374,7 @@ export function startServer(options: ServeOptions): Promise<RunningServer> {
       }
 
       if (pathname === '/api/bundle' && req.method === 'GET') {
-        sendJson(res, 200, bundleResponse(bundle!, baseConfig));
+        sendJson(res, 200, bundleResponse(bundle!, baseConfig, configSource, configFilePath));
         return;
       }
 
@@ -356,10 +411,63 @@ export function startServer(options: ServeOptions): Promise<RunningServer> {
         return;
       }
 
+      if (pathname === '/api/config' && req.method === 'POST') {
+        let body: any;
+        try {
+          body = await readJsonBody(req);
+        } catch (e) {
+          sendJson(res, 400, { error: 'bad-request', message: (e as Error).message });
+          return;
+        }
+        const draft = mergeDraftConfig(baseConfig, body);
+        try {
+          const saved = saveCurrentConfig(draft);
+          sendJson(res, 200, {
+            config: saved.config,
+            configHash: configHash(saved.config),
+            configPath: saved.path,
+            configSource: 'file',
+            saved: true,
+          });
+        } catch (e) {
+          sendJson(res, 400, { error: 'config-save-failed', message: (e as Error).message });
+        }
+        return;
+      }
+
       if (pathname === '/api/source' && req.method === 'GET') {
         const nodeId = url.searchParams.get('nodeId') ?? '';
-        const result = extractMethodSource(bundle!, gitDir, nodeId);
+        const sideReq = url.searchParams.get('side') === 'base' ? 'base' : 'head';
+        const result = extractMethodSource(bundle!, gitDir, nodeId, sideReq);
         sendJson(res, result.status, result.body);
+        return;
+      }
+
+      if (pathname === '/api/lines' && req.method === 'GET') {
+        const rel = url.searchParams.get('path') ?? '';
+        const side = url.searchParams.get('side') === 'base' ? 'base' : 'head';
+        const start = Math.max(1, Number(url.searchParams.get('start')) || 1);
+        const endRaw = Number(url.searchParams.get('end')) || start;
+        const end = Math.max(start, Math.min(endRaw, start + 400));
+        if (!gitDir || !rel) {
+          sendJson(res, 404, { error: 'source-unavailable', message: '快照不可用' });
+          return;
+        }
+        const oid = side === 'base' ? bundle!.meta.base : bundle!.meta.head;
+        const content = readSnapshotCacheFile(gitDir, oid, rel);
+        if (content === null) {
+          sendJson(res, 404, {
+            error: 'source-unavailable',
+            message: '快照中未找到该文件 · fileHash 不匹配或快照已清理',
+          });
+          return;
+        }
+        const all = content.split(/\r?\n/);
+        const safeStart = Math.min(start, all.length);
+        const safeEnd = Math.min(end, all.length);
+        const lines: { n: number; code: string }[] = [];
+        for (let n = safeStart; n <= safeEnd; n++) lines.push({ n, code: all[n - 1] ?? '' });
+        sendJson(res, 200, { path: rel, side, startLine: safeStart, endLine: safeEnd, totalLines: all.length, lines });
         return;
       }
 
@@ -431,12 +539,15 @@ export function startServer(options: ServeOptions): Promise<RunningServer> {
         },
         setBundle: (bundlePath: string, repo?: string) => {
           const loaded = loadBundle(bundlePath, repo);
-          return bundleResponse(loaded, baseConfig);
+          return bundleResponse(loaded, baseConfig, configSource, configFilePath);
         },
         clearBundle: () => {
           bundle = null;
           baseConfig = defaultConfig();
+          configSource = 'default';
           gitDir = null;
+          repoRoot = null;
+          configFilePath = '';
         },
         close: () =>
           new Promise<void>((res2) => {

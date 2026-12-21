@@ -346,24 +346,24 @@ export function ConfigDrawer(props: ConfigDrawerProps) {
         </div>
         <h2 className="cfg-title">只做路径排除，不做语义排除</h2>
         <p className="cfg-lead">
-          两个开关相互独立：一个决定「谁算变更」，一个决定「谁算上游」。模式可以直接编辑、删除或新增，改动先进入草稿；点「应用」才会重算视图，不会改写仓库文件。
+          两个开关相互独立：一个决定「谁算变更」，一个决定「谁算上游」。模式可以直接编辑、删除或新增，改动先进入草稿；点「保存并重新计算」会把规则保存到软件目录下的项目配置并立即重算视图，不会在被分析的仓库里写入配置文件。
         </p>
       </div>
       <div className="dr-scroll">
         {card(
           'asUpstream',
           '作为上游调用方时排除',
-          '匹配的未变更方法不作为上游节点出现，反向遍历在它之前停止。默认建议排除测试，但只来自这些模式。',
+          '匹配的未变更方法不作为上游节点出现，反向遍历在它之前停止。Java 默认排除测试目录 **/test/**，可在此调整。',
         )}
         {card(
           'asChanged',
           '作为变更对象时排除',
-          '匹配文件中的变更不进入种子集合，也不会触发反向遍历；界面仍会提示被隐藏的数量。',
+          '匹配文件中的变更不进入种子集合，也不会触发反向遍历。Java 默认排除 **/test/**，可在此调整。',
         )}
         <div className="cfg-foot-note">
           匹配对象是仓库相对路径（POSIX 分隔符，大小写敏感的 glob）。改动先进入草稿；
-          <strong>应用</strong>会重算视图并重置本次会话的临时展开，但不会改写仓库里的 <code>.review-graph.yml</code>
-          ；需要持久化时用「复制 YAML」贴回文件。
+          <strong>保存并重新计算</strong>会把配置写入 <code>{configLabel}</code>（软件数据目录，按仓库区分）并重算视图，
+          下次打开该仓库时仍然生效；本次会话的临时排除 / 临时展开会重置。
         </div>
       </div>
       <div className="dr-foot">
@@ -371,7 +371,7 @@ export function ConfigDrawer(props: ConfigDrawerProps) {
           type="button"
           className="ghost-btn"
           data-action="copy-yaml"
-          title="复制当前草稿的 YAML，便于粘贴回 .review-graph.yml"
+          title="复制当前草稿的 YAML（便于备份或分享）"
           onClick={() => props.onCopyYaml(draft)}
         >
           复制 YAML
@@ -380,8 +380,8 @@ export function ConfigDrawer(props: ConfigDrawerProps) {
           <button type="button" className="ghost-btn" data-action="close-drawer" onClick={props.onClose}>
             取消
           </button>
-          <button type="button" className="primary-btn" data-action="apply-config" onClick={handleApply}>
-            应用并重新计算
+          <button type="button" className="primary-btn" data-action="apply-config" title="保存到软件目录下的项目配置并重新计算视图" onClick={handleApply}>
+            保存并重新计算
           </button>
         </span>
       </div>

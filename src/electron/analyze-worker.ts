@@ -48,7 +48,8 @@ function main(): void {
     const res = analyze({
       repo,
       range: `${baseRef}...${changedRef}`,
-      configPath: (req.configPath ?? '').trim() || '.review-graph.yml',
+      configPath: (req.configPath ?? '').trim() || undefined,
+      dataDir: (req.dataDir ?? '').trim() || undefined,
       cliOverrides: {
         excludeUpstreamGlobs: splitGlobs(req.excludeUpstreamGlobs),
         excludeChangedGlobs: splitGlobs(req.excludeChangedGlobs),

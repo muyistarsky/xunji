@@ -61,7 +61,7 @@ export function Launcher({ bridge, state }: LauncherProps) {
   const [repoInput, setRepoInput] = useState(state.repo ?? '');
   const [baseBranch, setBaseBranch] = useState(initialSel?.base ?? '');
   const [changedBranch, setChangedBranch] = useState(initialSel?.changed ?? '');
-  const [configPath, setConfigPath] = useState('.review-graph.yml');
+  const [configPath, setConfigPath] = useState('');
   const [exUp, setExUp] = useState('');
   const [exCh, setExCh] = useState('');
   const [info, setInfo] = useState<RepoPick | null>(null);
@@ -176,7 +176,7 @@ export function Launcher({ bridge, state }: LauncherProps) {
         repo,
         base,
         changed,
-        configPath: configPath.trim() || '.review-graph.yml',
+        configPath: configPath.trim(),
         excludeUpstreamGlobs: splitGlobs(exUp),
         excludeChangedGlobs: splitGlobs(exCh),
       });
@@ -206,8 +206,8 @@ export function Launcher({ bridge, state }: LauncherProps) {
           </>
         )}
         <span className="lrm-sep">·</span>
-        <span className={info.hasConfig ? 'lrm-ok' : ''}>
-          {info.hasConfig ? '发现 .review-graph.yml，将按仓库配置分析' : '未发现 .review-graph.yml，使用默认配置分析'}
+        <span className={info.hasConfig ? 'lrm-ok' : ''} title={info.configPath}>
+          {info.hasConfig ? '已保存项目配置（软件目录），将按项目配置分析' : '尚无项目配置（Java 默认排除 **/test/**）'}
         </span>
       </div>
     );
@@ -427,7 +427,7 @@ export function Launcher({ bridge, state }: LauncherProps) {
             <summary>高级选项：配置文件路径与额外排除规则</summary>
             <div className="launch-grid">
               <div className="launch-field">
-                <label htmlFor="launch-config">配置文件路径</label>
+                <label htmlFor="launch-config">配置文件覆盖路径（可选）</label>
                 <input
                   id="launch-config"
                   className="launch-input mono"
@@ -436,10 +436,12 @@ export function Launcher({ bridge, state }: LauncherProps) {
                   value={configPath}
                   disabled={busy}
                   spellCheck={false}
-                  placeholder=".review-graph.yml"
+                  placeholder="留空：使用软件目录下的项目配置"
                   onChange={(e) => setConfigPath(e.target.value)}
                 />
-                <div className="launch-hint">相对仓库根目录；文件不存在时使用默认配置。</div>
+                <div className="launch-hint">
+                  默认读写软件数据目录下的项目配置（不放在仓库里）；仅需临时指定其它 YAML 时填写（绝对路径或相对仓库根）。
+                </div>
               </div>
               <div className="launch-field">
                 <label htmlFor="launch-ex-up">额外排除上游调用方</label>
@@ -519,7 +521,7 @@ export function Launcher({ bridge, state }: LauncherProps) {
               </span>
             </button>
             <span className="launch-actions-note">
-              结果写入 <code>&lt;仓库&gt;/.review-graph/bundle.json</code>，随后自动进入审查视图
+              结果写入 <code>&lt;仓库&gt;/.review-graph/bundle.json</code>（临时分析产物），项目配置保存在软件数据目录
             </span>
           </div>
         </form>
@@ -543,7 +545,8 @@ export function Launcher({ bridge, state }: LauncherProps) {
         )}
 
         <footer className="launch-foot">
-          分析只读取 Git 对象与 Java 源码，写入仓库下的 <code>.review-graph/bundle.json</code> 与 <code>.git/rgraph-cache</code> 快照缓存，不修改工作区文件。
+          分析只读取 Git 对象与源码，写入仓库下的 <code>.review-graph/bundle.json</code> 与 <code>.git/rgraph-cache</code> 快照缓存，不修改工作区文件；
+          排除规则等项目配置保存在软件数据目录（%APPDATA%/xuji-review），不会写入被分析的仓库。
         </footer>
       </div>
     </div>

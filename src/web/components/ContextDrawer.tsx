@@ -1,12 +1,18 @@
 import { useEffect, useState } from 'react';
-import type { MethodSource, ViewModelNode, ViewRelation } from '../../core/types.js';
-import { errText } from '../format.js';
+import type { ChangeObject, MethodSource, ViewModelNode, ViewRelation } from '../../core/types.js';
+import { errText, statusMeta } from '../format.js';
 import { getSource } from '../api.js';
 import { hl } from '../syntax.js';
 import { Relations } from './Relations.js';
 
 interface ContextDrawerProps {
   node: ViewModelNode;
+  reachableChanges: ChangeObject[];
+  navIndex: number;
+  navTotal: number;
+  onOpenChange: (id: string) => void;
+  onPrev: () => void;
+  onNext: () => void;
   onGotoRelation: (rel: ViewRelation) => void;
   onClose: () => void;
 }
@@ -16,7 +22,17 @@ interface SourceError {
   hint?: string;
 }
 
-export function ContextDrawer({ node, onGotoRelation, onClose }: ContextDrawerProps) {
+export function ContextDrawer({
+  node,
+  reachableChanges,
+  navIndex,
+  navTotal,
+  onOpenChange,
+  onPrev,
+  onNext,
+  onGotoRelation,
+  onClose,
+}: ContextDrawerProps) {
   const [source, setSource] = useState<MethodSource | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<SourceError | null>(null);
@@ -45,7 +61,7 @@ export function ContextDrawer({ node, onGotoRelation, onClose }: ContextDrawerPr
 
   let note: string;
   if (node.entry) {
-    note = '入口是并集图中没有上游调用方的节点。点击入口会高亮它到所有可达变更方法的完整路径。';
+    note = '入口是并集图中没有上游调用方的节点。点击入口会高亮它到所有可达变更方法的完整路径；下面的源码与可达变更对象可帮助你确认入口的调用逻辑和改动。';
   } else if (node.isMerge) {
     note = '共享汇合点：多个上游入口在这里合并为同一条链路，图中只绘制一次，入边来自各个入口。它本身没有代码变更，但仍可读下面的完整源码，确认它如何调用下游计算。';
   } else if (node.cycle) {
@@ -62,6 +78,8 @@ export function ContextDrawer({ node, onGotoRelation, onClose }: ContextDrawerPr
       : `${node.owner} · 无代码变更`;
 
   const upstreamCount = node.relations.upstream.filter((r) => !r.excluded).length;
+  const hasPrev = navIndex > 0;
+  const hasNext = navIndex >= 0 && navIndex < navTotal - 1;
 
   return (
     <>
@@ -101,6 +119,39 @@ export function ContextDrawer({ node, onGotoRelation, onClose }: ContextDrawerPr
           </svg>
           <span>{note}</span>
         </div>
+
+        {node.entry && reachableChanges.length > 0 && (
+          <section className="rel-block entry-reachable" aria-label="入口可达的变更对象">
+            <div className="rel-head">
+              <strong>入口可达的变更对象</strong>
+              <span>{reachableChanges.length} 项 · 点击查看 diff</span>
+            </div>
+            <div className="rel-list">
+              {reachableChanges.map((c) => {
+                const st = statusMeta(c.status);
+                return (
+                  <button
+                    key={c.id}
+                    type="button"
+                    className="rel-row"
+                    data-entry-change={c.id}
+                    title={`查看 ${c.display} 的 diff`}
+                    onClick={() => onOpenChange(c.id)}
+                  >
+                    <span className={`mini-pill ${st.cls === 'add' ? 'add' : st.cls === 'del' ? 'del' : 'muted'}`}>{st.glyph}</span>
+                    <span className="r-name">{c.kind === 'method' ? c.name : c.display}</span>
+                    <span className="rel-badges">
+                      <span className="mini-pill muted">
+                        {c.simpleFile}:{c.lineRange[0]}
+                        {c.lineRange[1] !== c.lineRange[0] ? `–${c.lineRange[1]}` : ''}
+                      </span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        )}
 
         {loading && <div className="src-loading">正在读取节点源码…</div>}
         {!loading && error && (
@@ -142,6 +193,7 @@ export function ContextDrawer({ node, onGotoRelation, onClose }: ContextDrawerPr
                 ))}
               </div>
             </div>
+            <div className="more-code-note">已显示该节点的完整方法代码（{source.startLine}–{source.endLine} 行）。</div>
           </section>
         )}
 
@@ -149,11 +201,15 @@ export function ContextDrawer({ node, onGotoRelation, onClose }: ContextDrawerPr
       </div>
 
       <div className="dr-foot">
-        <span className="dr-pos" style={{ marginLeft: 'auto' }}>
+        <button type="button" className="ghost-btn" data-action="prev" disabled={!hasPrev} title="上一节点" onClick={onPrev}>
+          ← 上一节点
+        </button>
+        <span className="dr-pos">
+          <b>{navIndex + 1}</b> / {navTotal}
           <span className="esc-hint">Esc</span>
         </span>
-        <button type="button" className="ghost-btn" data-action="close-drawer" onClick={onClose}>
-          关闭
+        <button type="button" className="ghost-btn" data-action="next" disabled={!hasNext} title="下一节点" onClick={onNext}>
+          下一节点 →
         </button>
       </div>
     </>

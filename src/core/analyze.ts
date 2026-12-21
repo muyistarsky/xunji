@@ -8,6 +8,7 @@ import {
   getDiffHunks,
   getRepoDisplayName,
   listChangedFiles,
+  readFileAtRevision,
   readJavaSnapshot,
   resolveRange,
   shortSha,
@@ -40,7 +41,10 @@ export const TOOL_VERSION = '0.1.0';
 export interface AnalyzeOptions {
   repo: string;
   range: string;
+  /** 显式指定的配置文件；不传时读取软件数据目录下该仓库对应的配置 */
   configPath?: string;
+  /** 软件数据目录（项目配置存放处）；默认 defaultDataDir() */
+  dataDir?: string;
   cliOverrides?: { excludeUpstreamGlobs?: string[]; excludeChangedGlobs?: string[] };
   onProgress?: (stage: string) => void;
 }
@@ -79,8 +83,8 @@ interface Stats {
 export function analyze(options: AnalyzeOptions): AnalyzeResult {
   const progress = options.onProgress ?? (() => {});
   const repoRoot = path.resolve(options.repo);
-  const configPath = options.configPath ?? '.review-graph.yml';
-  const loaded = loadConfig(repoRoot, configPath);
+  const loaded = loadConfig(repoRoot, options.configPath, { dataDir: options.dataDir });
+  const configPath = loaded.configPath;
   let config = loaded.config;
   const configSource: 'file' | 'default' = loaded.source;
   if (options.cliOverrides) config = appendCliOverrides(config, options.cliOverrides);
@@ -100,8 +104,24 @@ export function analyze(options: AnalyzeOptions): AnalyzeResult {
   progress('读取快照并解析 Java 文件');
   const baseRaw = readJavaSnapshot(repoRoot, range.base);
   const headRaw = readJavaSnapshot(repoRoot, range.head);
-  writeSnapshotCache(repoRoot, range.base, baseRaw);
-  writeSnapshotCache(repoRoot, range.head, headRaw);
+  // 非 Java 变更文件也写入快照缓存，供抽屉按需读取更多代码上下文
+  const extraBase: SnapshotFile[] = [];
+  const extraHead: SnapshotFile[] = [];
+  for (const cf of changedFiles) {
+    const oldRel = cf.status === 'D' ? cf.newPath : cf.oldPath ?? cf.newPath;
+    const newRel = cf.newPath;
+    if ((cf.status === 'D' ? oldRel : newRel).endsWith('.java')) continue;
+    if (cf.status !== 'A') {
+      const c = readFileAtRevision(repoRoot, range.base, oldRel);
+      if (c !== null) extraBase.push({ path: oldRel, blobOid: '', content: c });
+    }
+    if (cf.status !== 'D') {
+      const c = readFileAtRevision(repoRoot, range.head, newRel);
+      if (c !== null) extraHead.push({ path: newRel, blobOid: '', content: c });
+    }
+  }
+  writeSnapshotCache(repoRoot, range.base, [...baseRaw, ...extraBase]);
+  writeSnapshotCache(repoRoot, range.head, [...headRaw, ...extraHead]);
 
   const parseCache = new Map<string, ParsedJavaFile>();
   const parseAll = (files: SnapshotFile[]): ParsedJavaFile[] =>
@@ -271,9 +291,9 @@ export function analyze(options: AnalyzeOptions): AnalyzeResult {
         }
       }
 
-      // 非方法片段：按连续区间分组、裁掉首尾空白行，再按顺序配对（避免一 hunk 跨方法时行号不连续）
-      const oldRuns = groupRuns(oldNon).map(trimBlankRun).filter((r) => r.length > 0);
-      const newRuns = groupRuns(newNon).map(trimBlankRun).filter((r) => r.length > 0);
+      // 非方法片段：按连续区间分组，并把 package / import 语句拆成独立段（这类差异不展示）
+      const oldRuns = toSemanticRuns(oldNon);
+      const newRuns = toSemanticRuns(newNon);
       const count = Math.max(oldRuns.length, newRuns.length);
       for (let r = 0; r < count; r++) {
         const or = oldRuns[r];
@@ -348,8 +368,8 @@ export function analyze(options: AnalyzeOptions): AnalyzeResult {
       frag.newCodes.length > 0
         ? (headParsedByPath.get(frag.path) ?? baseParsedByPath.get(frag.oldPath ?? frag.path) ?? null)
         : (baseParsedByPath.get(frag.oldPath ?? frag.path) ?? headParsedByPath.get(frag.path) ?? null);
-    const sampleLine = frag.newCodes.length > 0 ? frag.newStart : frag.oldStart;
-    const meta = classifyFragment(frag.path, fileModel, sampleLine, frag.oldCodes, frag.newCodes);
+    const meta = classifyFragment(frag.path, fileModel, frag.oldStart, frag.oldCodes, frag.newStart, frag.newCodes);
+    if (!meta) continue; // package / import 差异不展示
     const status: ChangeObject['status'] =
       frag.oldCodes.length > 0 && frag.newCodes.length > 0 ? 'modified' : frag.newCodes.length > 0 ? 'added' : 'deleted';
     unsupportedChanges.push(
@@ -449,7 +469,7 @@ export function analyze(options: AnalyzeOptions): AnalyzeResult {
       id: 'config-not-found',
       code: 'config-not-found',
       severity: 'info',
-      message: `未找到配置文件 ${configPath}，按默认空配置运行（不排除任何对象）`,
+      message: `未找到项目配置 ${configPath}，按默认配置运行（Java 默认排除 **/test/**）`,
       sites: [],
     });
   }
@@ -551,14 +571,32 @@ function trimBlankRun(run: { n: number; code: string }[]): { n: number; code: st
   return run.slice(start, end);
 }
 
-function groupRuns(lines: { n: number; code: string }[]): { n: number; code: string }[][] {
+function isPackageImportLine(code: string): boolean {
+  return /^\s*(package|import)\b/.test(code);
+}
+
+/**
+ * 把非方法行切成连续段：行号必须连续，且 package/import 语句与其他代码分开；
+ * 纯空白段与纯 package/import 段被丢弃（package / import 差异不进入变更列表）。
+ */
+function toSemanticRuns(lines: { n: number; code: string }[]): { n: number; code: string }[][] {
   const runs: { n: number; code: string }[][] = [];
+  let cur: { n: number; code: string }[] | null = null;
+  let curPkg: boolean | null = null;
   for (const l of lines) {
-    const last = runs[runs.length - 1];
-    if (last && last[last.length - 1].n + 1 === l.n) last.push(l);
-    else runs.push([l]);
+    const pkg = isPackageImportLine(l.code);
+    if (cur && curPkg === pkg && cur[cur.length - 1].n + 1 === l.n) {
+      cur.push(l);
+    } else {
+      cur = [l];
+      curPkg = pkg;
+      runs.push(cur);
+    }
   }
-  return runs;
+  return runs
+    .map((r) => trimBlankRun(r))
+    .filter((r) => r.length > 0)
+    .filter((r) => !r.every((l) => isPackageImportLine(l.code)));
 }
 
 function methodLines(file: ParsedJavaFile, method: ParsedMethod): string[] {
@@ -629,10 +667,11 @@ interface FragmentMeta {
 function classifyFragment(
   filePath: string,
   file: ParsedJavaFile | null,
-  line: number,
+  oldStart: number,
   oldCodes: string[],
+  newStart: number,
   newCodes: string[],
-): FragmentMeta {
+): FragmentMeta | null {
   const base = path.basename(filePath);
   if (filePath.endsWith('module-info.java')) {
     return { ownerKind: '非方法变更 · 模块描述', owner: '', name: 'module-info', display: 'module-info.java', label: 'module-info.java' };
@@ -641,70 +680,43 @@ function classifyFragment(
     const pkg = file?.packageName ?? '';
     return { ownerKind: '非方法变更 · 包描述', owner: pkg, name: 'package-info', display: pkg ? `${pkg}.package-info` : 'package-info.java', label: pkg ? `${pkg}.package-info` : 'package-info.java' };
   }
+  const codes = [...oldCodes, ...newCodes];
+  const nonEmpty = codes.filter((c) => c.trim() !== '');
+  if (nonEmpty.length > 0 && nonEmpty.every(isPackageImportLine)) return null;
   if (!file) {
     return { ownerKind: '非方法变更 · 文件级', owner: '', name: base, display: base, label: base };
   }
-  const codes = [...oldCodes, ...newCodes];
-  const codeText = codes.join('\n');
 
-  const firstTypeLine = file.types.length > 0 ? Math.min(...file.types.map((t) => t.startLine)) : Infinity;
-  const pkgImportLine = /^\s*(package|import)\b/m.test(codeText);
-  if ((line < firstTypeLine || file.types.length === 0) && pkgImportLine) {
-    return { ownerKind: '非方法变更 · package / import', owner: '', name: 'package / import', display: 'package / import', label: 'package / import' };
-  }
+  const hasNew = newCodes.length > 0;
+  const start = hasNew ? newStart : oldStart;
+  const end = start + Math.max(0, (hasNew ? newCodes.length : oldCodes.length) - 1);
 
-  // 最内层字段
+  // 最内层字段（片段区间与字段区间相交）
   let fieldHit: { ownerChain: string[]; name: string; isStatic: boolean; isFinal: boolean; hasInitializer: boolean; span: number } | null = null;
   for (const f of file.fields) {
-    if (line >= f.startLine && line <= f.endLine) {
+    if (end >= f.startLine && start <= f.endLine) {
       const span = f.endLine - f.startLine;
       if (!fieldHit || span < fieldHit.span) {
         fieldHit = { ownerChain: f.ownerChain, name: f.name, isStatic: f.isStatic, isFinal: f.isFinal, hasInitializer: f.hasInitializer, span };
       }
     }
   }
-  if (fieldHit) {
-    const owner = fieldHit.ownerChain.join('.');
-    const ownerKind = fieldHit.isStatic && fieldHit.isFinal ? '非方法变更 · 静态常量' : fieldHit.hasInitializer ? '非方法变更 · 字段初始化' : '非方法变更 · 字段';
-    return { ownerKind, owner, name: fieldHit.name, display: `${owner}.${fieldHit.name}`, label: `${owner}.${fieldHit.name}` };
-  }
 
-  // 最内层类型
+  // 最内层类型（片段区间与类型区间相交）
   let typeHit: ParsedType | null = null;
   for (const t of file.types) {
-    if (line >= t.startLine && line <= t.endLine) {
+    if (end >= t.startLine && start <= t.endLine) {
       if (!typeHit || t.endLine - t.startLine < typeHit.endLine - typeHit.startLine) typeHit = t;
     }
   }
-  if (typeHit) {
+
+  if (typeHit && start <= typeHit.headerEndLine) {
     const owner = typeHit.ownerChain.join('.');
-    if (line <= typeHit.headerEndLine) {
-      if (line <= typeHit.bodyStartLine) {
-        // 类级注解：位于类型关键字所在行之前
-        const kwLineIdx = file.lines.findIndex((l, i) => i + 1 >= typeHit!.startLine && i + 1 <= typeHit!.bodyStartLine && /\b(class|interface|enum|record)\b/.test(l));
-        if (kwLineIdx >= 0 && line < kwLineIdx + 1 && typeHit.annotations.length > 0) {
-          return {
-            ownerKind: '非方法变更 · 类级注解',
-            owner,
-            name: typeHit.simpleName,
-            display: owner,
-            label: owner,
-            signature: typeHit.headerSignature,
-          };
-        }
-      }
-      const kindLabel =
-        typeHit.kind === 'record'
-          ? '类型定义（record）'
-          : typeHit.kind === 'interface'
-            ? '类型定义（interface）'
-            : typeHit.kind === 'enum'
-              ? '类型定义（enum）'
-              : typeHit.kind === 'annotation'
-                ? '类型定义（@interface）'
-                : '类型定义（class）';
+    const kwLineIdx = file.lines.findIndex((l, i) => i + 1 >= typeHit!.startLine && i + 1 <= typeHit!.bodyStartLine && /\b(class|interface|enum|record)\b/.test(l));
+    const declLine = kwLineIdx >= 0 ? kwLineIdx + 1 : typeHit.startLine;
+    if (end < declLine && typeHit.annotations.length > 0) {
       return {
-        ownerKind: `非方法变更 · ${kindLabel}`,
+        ownerKind: '非方法变更 · 类级注解',
         owner,
         name: typeHit.simpleName,
         display: owner,
@@ -712,6 +724,34 @@ function classifyFragment(
         signature: typeHit.headerSignature,
       };
     }
+    const kindLabel =
+      typeHit.kind === 'record'
+        ? '类型定义（record）'
+        : typeHit.kind === 'interface'
+          ? '类型定义（interface）'
+          : typeHit.kind === 'enum'
+            ? '类型定义（enum）'
+            : typeHit.kind === 'annotation'
+              ? '类型定义（@interface）'
+              : '类型定义（class）';
+    return {
+      ownerKind: `非方法变更 · ${kindLabel}`,
+      owner,
+      name: typeHit.simpleName,
+      display: owner,
+      label: owner,
+      signature: typeHit.headerSignature,
+    };
+  }
+
+  if (fieldHit) {
+    const owner = fieldHit.ownerChain.join('.');
+    const ownerKind = fieldHit.isStatic && fieldHit.isFinal ? '非方法变更 · 静态常量' : fieldHit.hasInitializer ? '非方法变更 · 字段初始化' : '非方法变更 · 字段';
+    return { ownerKind, owner, name: fieldHit.name, display: `${owner}.${fieldHit.name}`, label: `${owner}.${fieldHit.name}` };
+  }
+
+  if (typeHit) {
+    const owner = typeHit.ownerChain.join('.');
     // 类型体内非方法、非字段、非类头 → 初始化块等
     return {
       ownerKind: '非方法变更 · 初始化块',
@@ -722,9 +762,6 @@ function classifyFragment(
     };
   }
 
-  if (pkgImportLine) {
-    return { ownerKind: '非方法变更 · package / import', owner: '', name: 'package / import', display: 'package / import', label: 'package / import' };
-  }
   return { ownerKind: '非方法变更 · 文件级', owner: '', name: base, display: base, label: base };
 }
 
