@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import type {
   BundleResponse,
@@ -13,16 +13,9 @@ import type {
 import { shortSha, statusMeta } from '../format.js';
 import { matchedPatterns } from '../glob.js';
 import { hl } from '../syntax.js';
-import { getLines, getSourceSide, type LinesResponse } from '../api.js';
-import { buildDiffArtifacts } from '../../core/diff.js';
 import { Relations } from './Relations.js';
 
 export type DiffTab = 'unified' | 'before' | 'after';
-
-interface MoreData {
-  base: LinesResponse | null;
-  head: LinesResponse | null;
-}
 
 interface ChangeDrawerProps {
   change: ChangeObject;
@@ -41,10 +34,13 @@ interface ChangeDrawerProps {
 }
 
 const DIFF_CAPTIONS: Record<DiffTab, string> = {
-  unified: '整行底色 = 行级变化；深色片段 = 行内变化',
-  before: '改动前完整方法 · 深色片段 = 被替换或删除的片段',
-  after: '改动后完整方法 · 深色片段 = 新增或替换后的片段',
+  unified: '整行底色 = 行级变化；深色片段 = 行内变化；未变更上下文默认折叠',
+  before: '改动前代码 · 深色片段 = 被替换或删除的片段',
+  after: '改动后代码 · 深色片段 = 新增或替换后的片段',
 };
+
+/** 默认在变更点上下保留的未变更行数；其余未变更行折叠为「查看更多内容」。 */
+const CONTEXT_LINES = 3;
 
 function InfoIcon() {
   return (
@@ -103,180 +99,273 @@ function DiffRow(props: {
   );
 }
 
-function buildFullUnified(more: MoreData): UnifiedLine[] {
-  const out: UnifiedLine[] = [];
-  if (more.base && more.head) {
-    const a = more.base.lines;
-    const b = more.head.lines;
-    const oldStart = a[0]?.n ?? 1;
-    const newStart = b[0]?.n ?? 1;
-    return buildDiffArtifacts(a.map((l) => l.code), oldStart, b.map((l) => l.code), newStart).unified;
-  }
-  if (more.base) {
-    const a = more.base.lines;
-    if (!a.length) return out;
-    out.push({ t: 'hunk', code: `@@ -${a[0].n},${a.length} +0,0 @@ 完整代码`, spans: null });
-    for (const l of a) out.push({ t: 'del', oldN: l.n, code: l.code, spans: null });
-    return out;
-  }
-  if (more.head) {
-    const b = more.head.lines;
-    if (!b.length) return out;
-    out.push({ t: 'hunk', code: `@@ -0,0 +${b[0].n},${b.length} @@ 完整代码`, spans: null });
-    for (const l of b) out.push({ t: 'add', newN: l.n, code: l.code, spans: null });
-  }
-  return out;
+interface RenderRow {
+  key: string;
+  kind: 'hunk' | 'add' | 'del' | 'ctx';
+  oldN?: number;
+  newN?: number;
+  sign: string;
+  code: string;
+  spans: DiffLine['spans'] | UnifiedLine['spans'];
+  isContext: boolean;
+  isChanged: boolean;
 }
 
-function fullRangeLabel(data: LinesResponse): string {
-  if (!data.lines.length) return '';
-  return `完整行 ${data.lines[0].n}–${data.lines[data.lines.length - 1].n}`;
+interface HiddenBlock {
+  key: string;
+  hidden: true;
+  start: number;
+  end: number;
+  count: number;
+  direction: 'above' | 'below' | 'middle';
+}
+
+type DiffItem = { hidden?: false; row: RenderRow } | HiddenBlock;
+
+function buildItems(rows: RenderRow[], tabKey: string, expanded: Set<string>): { items: DiffItem[]; hiddenCount: number } {
+  const items: DiffItem[] = [];
+  let hiddenCount = 0;
+
+  const pushHidden = (start: number, end: number, direction: HiddenBlock['direction']): void => {
+    const key = `${tabKey}:${start}:${end}`;
+    const count = end - start + 1;
+    if (expanded.has(key)) {
+      for (let i = start; i <= end; i++) items.push({ row: rows[i] });
+      return;
+    }
+    hiddenCount++;
+    items.push({ key, hidden: true, start, end, count, direction });
+  };
+
+  const hasChangedBefore = (idx: number): boolean => {
+    for (let i = 0; i < idx; i++) if (rows[i].isChanged) return true;
+    return false;
+  };
+  const hasChangedAfter = (idx: number): boolean => {
+    for (let i = idx; i < rows.length; i++) if (rows[i].isChanged) return true;
+    return false;
+  };
+
+  let i = 0;
+  while (i < rows.length) {
+    if (!rows[i].isContext) {
+      items.push({ row: rows[i] });
+      i++;
+      continue;
+    }
+    let end = i;
+    while (end + 1 < rows.length && rows[end + 1].isContext) end++;
+    const runStart = i;
+    const length = end - runStart + 1;
+    const before = hasChangedBefore(runStart);
+    const after = hasChangedAfter(end + 1);
+    if (!before && !after) {
+      for (let k = runStart; k <= end; k++) items.push({ row: rows[k] });
+    } else if (!before && after) {
+      // 前导上下文：保留紧邻变更点的 CONTEXT_LINES 行，其余在顶部折叠
+      const keepFrom = Math.max(runStart, end - CONTEXT_LINES + 1);
+      if (keepFrom > runStart) pushHidden(runStart, keepFrom - 1, 'above');
+      for (let k = keepFrom; k <= end; k++) items.push({ row: rows[k] });
+    } else if (before && !after) {
+      // 尾部上下文：保留紧邻变更点的 CONTEXT_LINES 行，其余在底部折叠
+      const keepTo = Math.min(end, runStart + CONTEXT_LINES - 1);
+      for (let k = runStart; k <= keepTo; k++) items.push({ row: rows[k] });
+      if (keepTo < end) pushHidden(keepTo + 1, end, 'below');
+    } else {
+      // 两个变更点之间：上下各保留 CONTEXT_LINES 行，中间折叠
+      if (length <= CONTEXT_LINES * 2) {
+        for (let k = runStart; k <= end; k++) items.push({ row: rows[k] });
+      } else {
+        const topEnd = runStart + CONTEXT_LINES - 1;
+        const bottomStart = end - CONTEXT_LINES + 1;
+        for (let k = runStart; k <= topEnd; k++) items.push({ row: rows[k] });
+        pushHidden(topEnd + 1, bottomStart - 1, 'middle');
+        for (let k = bottomStart; k <= end; k++) items.push({ row: rows[k] });
+      }
+    }
+    i = end + 1;
+  }
+  return { items, hiddenCount };
+}
+
+function rowsFromUnified(change: ChangeObject): RenderRow[] {
+  return change.diff.unified.map((l, i) => {
+    if (l.t === 'hunk') {
+      return {
+        key: `u${i}`,
+        kind: 'hunk',
+        sign: '',
+        code: l.code,
+        spans: null,
+        isContext: false,
+        isChanged: false,
+      };
+    }
+    if (l.t === 'add') {
+      return {
+        key: `u${i}`,
+        kind: 'add',
+        newN: l.newN,
+        sign: '+',
+        code: l.code,
+        spans: l.spans,
+        isContext: false,
+        isChanged: true,
+      };
+    }
+    if (l.t === 'del') {
+      return {
+        key: `u${i}`,
+        kind: 'del',
+        oldN: l.oldN,
+        sign: '−',
+        code: l.code,
+        spans: l.spans,
+        isContext: false,
+        isChanged: true,
+      };
+    }
+    return {
+      key: `u${i}`,
+      kind: 'ctx',
+      oldN: l.oldN,
+      newN: l.newN,
+      sign: '',
+      code: l.code,
+      spans: null,
+      isContext: true,
+      isChanged: false,
+    };
+  });
+}
+
+function rowsFromSide(lines: DiffLine[], side: 'before' | 'after'): RenderRow[] {
+  const changedKind = side === 'before' ? 'del' : 'add';
+  return lines.map((l, i) => {
+    const changed = l.k === changedKind;
+    return {
+      key: `${side === 'before' ? 'b' : 'a'}${i}`,
+      kind: changed ? changedKind : 'ctx',
+      oldN: side === 'before' ? l.n : undefined,
+      newN: side === 'after' ? l.n : undefined,
+      sign: changed ? (side === 'before' ? '−' : '+') : '',
+      code: l.code,
+      spans: changed ? l.spans : null,
+      isContext: !changed,
+      isChanged: changed,
+    };
+  });
+}
+
+function renderRow(row: RenderRow): ReactNode {
+  if (row.kind === 'hunk') {
+    return (
+      <div key={row.key} className="diff-row hunk">
+        {row.code}
+      </div>
+    );
+  }
+  return (
+    <DiffRow
+      key={row.key}
+      rowKey={row.key}
+      kind={row.kind}
+      oldN={row.oldN}
+      newN={row.newN}
+      sign={row.sign}
+      code={row.code}
+      spans={row.spans}
+    />
+  );
 }
 
 function DiffView({
   change,
   tab,
   metaRight,
-  more,
 }: {
   change: ChangeObject;
   tab: DiffTab;
   metaRight: Record<DiffTab, string>;
-  more: MoreData | null;
 }) {
   const c = change;
-  const d = c.diff;
-  let meta: ReactNode;
-  let body: ReactNode;
-  let full = false;
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
 
+  useEffect(() => {
+    setExpanded(new Set());
+  }, [c.id, tab]);
+
+  const rows = tab === 'unified' ? rowsFromUnified(c) : rowsFromSide(tab === 'before' ? c.diff.before : c.diff.after, tab);
+  const { items, hiddenCount } = buildItems(rows, `${c.id}:${tab}`, expanded);
+
+  let meta: ReactNode;
+  let emptyText: ReactNode;
   if (tab === 'unified') {
-    const rows = more ? buildFullUnified(more) : d.unified;
-    full = !!more && rows.length > 0;
     meta = (
       <div className="diff-meta">
         <span className="dpath">{c.path}</span>
-        <span>
-          {metaRight.unified}
-          {full ? ' · 完整代码' : ''}
-        </span>
+        <span>{metaRight.unified}</span>
       </div>
     );
-    body = rows.length ? (
-      <div className="diff-view" role="table" aria-label="Unified diff">
-        {rows.map((l, i) => {
-          if (l.t === 'hunk') {
-            return (
-              <div key={i} className="diff-row hunk">
-                {l.code}
-              </div>
-            );
-          }
-          if (l.t === 'add') {
-            return (
-              <DiffRow key={i} rowKey={`u${i}`} kind="add" oldN={undefined} newN={l.newN} sign="+" code={l.code} spans={l.spans} />
-            );
-          }
-          if (l.t === 'del') {
-            return (
-              <DiffRow key={i} rowKey={`u${i}`} kind="del" oldN={l.oldN} newN={undefined} sign="−" code={l.code} spans={l.spans} />
-            );
-          }
-          return (
-            <DiffRow key={i} rowKey={`u${i}`} kind="ctx" oldN={l.oldN} newN={l.newN} sign="" code={l.code} spans={null} />
-          );
-        })}
-      </div>
-    ) : (
-      <div className="diff-empty">没有可显示的差异片段。</div>
-    );
+    emptyText = '没有可显示的差异片段。';
   } else if (tab === 'before') {
-    const baseFull = more?.base ?? null;
-    let rows: DiffLine[] = d.before;
-    if (baseFull && baseFull.lines.length) {
-      const byN = new Map(d.before.map((l) => [l.n, l]));
-      rows = baseFull.lines.map((l) => {
-        const orig = byN.get(l.n);
-        const isDel = orig?.k === 'del';
-        return { n: l.n, code: l.code, k: isDel ? 'del' : 'ctx', spans: isDel ? orig?.spans ?? null : null };
-      });
-      full = true;
-    }
     meta = (
       <div className="diff-meta">
         <span className="dpath">{c.path}</span>
-        <span>
-          {metaRight.before}
-          {full && baseFull ? ` · ${fullRangeLabel(baseFull)}` : ''}
-        </span>
+        <span>{metaRight.before}</span>
       </div>
     );
-    body = rows.length ? (
-      <div className="diff-view" role="table" aria-label="Before 视图">
-        {rows.map((l, i) => (
-          <DiffRow
-            key={i}
-            rowKey={`b${full ? 'f' : ''}${i}`}
-            kind={l.k === 'del' ? 'del' : 'ctx'}
-            oldN={l.n}
-            newN={undefined}
-            sign={l.k === 'del' ? '−' : ''}
-            code={l.code}
-            spans={l.k === 'del' ? l.spans : null}
-          />
-        ))}
-      </div>
-    ) : (
-      <div className="diff-empty">
-        {c.status === 'added' ? '该方法在改动前不存在，没有 Before 内容。' : '没有可显示的 Before 内容。'}
-      </div>
-    );
+    emptyText = c.status === 'added' ? '该方法在改动前不存在，没有 Before 内容。' : '没有可显示的 Before 内容。';
   } else {
-    const headFull = more?.head ?? null;
-    let rows: DiffLine[] = d.after;
-    if (headFull && headFull.lines.length) {
-      const byN = new Map(d.after.map((l) => [l.n, l]));
-      rows = headFull.lines.map((l) => {
-        const orig = byN.get(l.n);
-        const isAdd = orig?.k === 'add';
-        return { n: l.n, code: l.code, k: isAdd ? 'add' : 'ctx', spans: isAdd ? orig?.spans ?? null : null };
-      });
-      full = true;
-    }
     meta = (
       <div className="diff-meta">
         <span className="dpath">{c.path}</span>
-        <span>
-          {metaRight.after}
-          {full && headFull ? ` · ${fullRangeLabel(headFull)}` : ''}
-        </span>
+        <span>{metaRight.after}</span>
       </div>
     );
-    body = rows.length ? (
-      <div className="diff-view" role="table" aria-label="After 视图">
-        {rows.map((l, i) => (
-          <DiffRow
-            key={i}
-            rowKey={`a${full ? 'f' : ''}${i}`}
-            kind={l.k === 'add' ? 'add' : 'ctx'}
-            oldN={undefined}
-            newN={l.n}
-            sign={l.k === 'add' ? '+' : ''}
-            code={l.code}
-            spans={l.k === 'add' ? l.spans : null}
-          />
-        ))}
-      </div>
-    ) : (
-      <div className="diff-empty">
-        {c.status === 'deleted' ? '该方法在改动后已删除，没有 After 内容。' : '没有可显示的 After 内容。'}
-      </div>
-    );
+    emptyText = c.status === 'deleted' ? '该方法在改动后已删除，没有 After 内容。' : '没有可显示的 After 内容。';
   }
+
+  const expand = (key: string): void => {
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
+  };
+
   return (
-    <div className="diff-shell" data-more-code={full ? '1' : undefined}>
+    <div className="diff-shell" data-collapsed={hiddenCount > 0 ? '1' : undefined} data-difftab={tab}>
       {meta}
-      {body}
+      {rows.length ? (
+        <div className="diff-view" role="table" aria-label={tab === 'unified' ? 'Unified diff' : tab === 'before' ? 'Before 视图' : 'After 视图'}>
+          {items.map((it) => {
+            if ('row' in it) return renderRow(it.row);
+            const where = it.direction === 'above' ? '上方' : it.direction === 'below' ? '下方' : '中间';
+            return (
+              <button
+                key={it.key}
+                type="button"
+                className="diff-more-row"
+                data-action="expand-context"
+                data-count={it.count}
+                title={`展开${where}剩余 ${it.count} 行未变更内容`}
+                aria-label={`查看更多内容（${where} ${it.count} 行）`}
+                onClick={() => expand(it.key)}
+              >
+                <span className="dm-eq">====</span>
+                <span className="dm-text">查看更多内容</span>
+                <span className="dm-count">
+                  {where} {it.count} 行
+                </span>
+                <span className="dm-eq">====</span>
+              </button>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="diff-empty">{emptyText}</div>
+      )}
     </div>
   );
 }
@@ -288,96 +377,6 @@ export function ChangeDrawer(props: ChangeDrawerProps) {
   const revealed = vm.changeLists.revealedExcluded.includes(c.id);
   const isolated = vm.changeLists.isolated.includes(c.id);
   const vmNode: ViewModelNode | undefined = c.nodeId ? vm.nodes.find((n) => n.id === c.nodeId) : undefined;
-
-  /* --- 显示更多代码：把上下文扩展为该方法 / 文件的完整代码 --- */
-  const [moreOpen, setMoreOpen] = useState(false);
-  const [moreLoading, setMoreLoading] = useState(false);
-  const [moreError, setMoreError] = useState<string | null>(null);
-  const [moreData, setMoreData] = useState<MoreData | null>(null);
-  const moreSeq = useRef(0);
-
-  useEffect(() => {
-    setMoreOpen(false);
-    setMoreData(null);
-    setMoreError(null);
-    setMoreLoading(false);
-    moreSeq.current++;
-  }, [c.id]);
-
-  const loadMore = (): void => {
-    if (moreOpen) {
-      setMoreOpen(false);
-      return;
-    }
-    if (moreData) {
-      setMoreOpen(true);
-      return;
-    }
-    const seq = ++moreSeq.current;
-    setMoreLoading(true);
-    setMoreError(null);
-    const isMethod = c.kind === 'method' && !!vmNode;
-    const jobs: Promise<void>[] = [];
-    let baseRes: LinesResponse | null = null;
-    let headRes: LinesResponse | null = null;
-    const fromSource = (s: { path: string; side: 'base' | 'head'; startLine: number; endLine: number; text: string }): LinesResponse => {
-      const textLines = s.text.split(/\r?\n/);
-      return {
-        path: s.path,
-        side: s.side,
-        startLine: s.startLine,
-        endLine: s.endLine,
-        totalLines: Math.max(s.endLine, textLines.length + s.startLine - 1),
-        lines: textLines.map((code, i) => ({ n: s.startLine + i, code })),
-      };
-    };
-    if (isMethod && c.nodeId) {
-      if (c.status !== 'added') {
-        jobs.push(
-          getSourceSide(c.nodeId, 'base').then((r) => {
-            baseRes = fromSource(r);
-          }),
-        );
-      }
-      if (c.status !== 'deleted') {
-        jobs.push(
-          getSourceSide(c.nodeId, 'head').then((r) => {
-            headRes = fromSource(r);
-          }),
-        );
-      }
-    } else {
-      const [a, b] = c.lineRange;
-      const end = Math.max(b, 1, 401);
-      if (c.status !== 'added') {
-        jobs.push(
-          getLines(c.oldPath ?? c.path, 'base', 1, end).then((r) => {
-            baseRes = r;
-          }),
-        );
-      }
-      if (c.status !== 'deleted') {
-        jobs.push(
-          getLines(c.path, 'head', 1, end).then((r) => {
-            headRes = r;
-          }),
-        );
-      }
-      void a;
-    }
-    Promise.all(jobs)
-      .then(() => {
-        if (seq !== moreSeq.current) return;
-        setMoreData({ base: baseRes, head: headRes });
-        setMoreOpen(true);
-        setMoreLoading(false);
-      })
-      .catch((e: unknown) => {
-        if (seq !== moreSeq.current) return;
-        setMoreError((e as Error)?.message || String(e));
-        setMoreLoading(false);
-      });
-  };
 
   const metaRight: Record<DiffTab, string> = {
     unified: `base ${shortSha(meta.base)} → head ${shortSha(meta.head)}`,
@@ -443,7 +442,7 @@ export function ChangeDrawer(props: ChangeDrawerProps) {
           <InfoIcon />
           <span>
             {unparsed
-              ? '这是非 Java 文件变更，不做语法解析，作为孤立条目保留完整 diff 与代码上下文。'
+              ? '这是非 Java 文件变更，不做语法解析，按文件保留完整 diff 与代码上下文。'
               : '这是非方法变更（静态常量、配置或类型定义），没有方法节点，因此不进入上游链路；完整 diff 仍在这里保留。'}
           </span>
         </div>
@@ -462,12 +461,9 @@ export function ChangeDrawer(props: ChangeDrawerProps) {
 
   const tabs: [DiffTab, string, string][] = [
     ['unified', 'Unified', '合并 diff'],
-    ['before', 'Before', '改动前完整方法'],
-    ['after', 'After', '改动后完整方法'],
+    ['before', 'Before', '改动前代码'],
+    ['after', 'After', '改动后代码'],
   ];
-
-  const moreAvailable = c.kind === 'method' ? !!vmNode : true;
-  const maxLabel = c.kind === 'method' ? '上限：该方法完整代码' : '上限：文件完整内容（前 400 行）';
 
   return (
     <>
@@ -549,30 +545,7 @@ export function ChangeDrawer(props: ChangeDrawerProps) {
           <span className="diff-caption">{DIFF_CAPTIONS[diffTab]}</span>
         </div>
 
-        <DiffView change={c} tab={diffTab} metaRight={metaRight} more={moreOpen && moreData ? moreData : null} />
-
-        {moreAvailable && (
-          <div className="more-code-bar">
-            <button
-              type="button"
-              className="mini-btn"
-              data-action="show-more-code"
-              aria-expanded={moreOpen}
-              title={moreOpen ? '收起完整代码，回到 diff 视图' : '在当前代码区域展开完整代码上下文'}
-              disabled={moreLoading}
-              onClick={loadMore}
-            >
-              {moreLoading ? '正在读取…' : moreOpen ? '收起更多代码' : '显示更多代码'}
-            </button>
-            <span className="more-code-hint">
-              {moreError
-                ? `读取失败：${moreError}`
-                : moreOpen
-                  ? `已在当前代码区域展开为完整${c.kind === 'method' ? '方法' : '文件'}代码 · ${maxLabel}`
-                  : `diff 只含变更附近上下文；展开后直接在当前代码区域补全 · ${maxLabel}`}
-            </span>
-          </div>
-        )}
+        <DiffView change={c} tab={diffTab} metaRight={metaRight} />
 
         {relationsBlock}
       </div>

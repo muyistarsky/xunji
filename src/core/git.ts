@@ -333,10 +333,9 @@ export function getRepoDisplayName(repo: string): string {
   return path.basename(path.resolve(repo));
 }
 
-/** 把快照 .java 文件写入 .git/rgraph-cache/snapshots/<oid>/，供 /api/source 只读校验。 */
-export function writeSnapshotCache(repo: string, oid: string, files: SnapshotFile[]): string {
-  const gitDir = getGitDir(repo);
-  const root = path.join(gitDir, 'rgraph-cache', 'snapshots', oid);
+/** 把快照文件写入软件数据目录的缓存 <cacheDir>/snapshots/<oid>/，供 /api/source 与 /api/lines 只读校验。 */
+export function writeSnapshotCache(cacheDir: string, oid: string, files: SnapshotFile[]): string {
+  const root = path.join(cacheDir, 'snapshots', oid);
   fs.mkdirSync(root, { recursive: true });
   for (const f of files) {
     const dest = path.join(root, ...f.path.split('/'));
@@ -346,8 +345,8 @@ export function writeSnapshotCache(repo: string, oid: string, files: SnapshotFil
   return root;
 }
 
-export function readSnapshotCacheFile(gitDir: string, oid: string, relPath: string): string | null {
-  const root = path.join(gitDir, 'rgraph-cache', 'snapshots', oid);
+export function readSnapshotCacheFile(cacheDir: string, oid: string, relPath: string): string | null {
+  const root = path.join(cacheDir, 'snapshots', oid);
   const safeRel = relPath.replace(/\\/g, '/');
   if (safeRel.startsWith('/') || safeRel.split('/').includes('..')) return null;
   const abs = path.join(root, ...safeRel.split('/'));

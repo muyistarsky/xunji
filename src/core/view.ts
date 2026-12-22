@@ -152,6 +152,13 @@ export function buildViewModel(bundle: AnalysisBundle, baseConfig: EffectiveConf
   );
   const tempExcludedIdSet = new Set(tempExcludedIds);
   const hiddenChangeIdSet = new Set<string>([...excludedChangeIdSet, ...tempExcludedIdSet]);
+  /** 被排除的变更对象对应的节点：不应再出现在调用图（节点/边）或关系列表中。 */
+  const hiddenChangedNodeIds = new Set<string>();
+  for (const id of hiddenChangeIdSet) {
+    const c = changesById.get(id);
+    if (c?.kind === 'method' && c.nodeId) hiddenChangedNodeIds.add(c.nodeId);
+  }
+  const visibleChangedNodeIds = new Set<string>([...allChangedNodeIds].filter((id) => !hiddenChangedNodeIds.has(id)));
 
   /* ------------------------------ 排除：asUpstream ------------------------------ */
   const upstreamCache = new Map<string, { matched: boolean; pattern?: string; path?: string }>();
@@ -338,7 +345,9 @@ export function buildViewModel(bundle: AnalysisBundle, baseConfig: EffectiveConf
   /* ------------------------------ V₀ / E₀（排除与临时展开后） ------------------------------ */
   const V0 = new Set<string>();
   for (const v of R) {
-    if (cMain.has(v) || allChangedNodeIds.has(v)) V0.add(v);
+    // 被排除的变更节点即使作为上游调用方位于反向闭包内，也不进入可见图
+    if (hiddenChangedNodeIds.has(v) && !cMain.has(v)) continue;
+    if (cMain.has(v) || visibleChangedNodeIds.has(v)) V0.add(v);
     else if (!upstreamMatch(v).matched) V0.add(v);
     else if (tempRevealed.has(v)) V0.add(v);
   }
@@ -494,7 +503,7 @@ export function buildViewModel(bundle: AnalysisBundle, baseConfig: EffectiveConf
     }
     const vvis = new Set<string>();
     for (const v of V0) {
-      if (cMain.has(v) || allChangedNodeIds.has(v) || (depthD.get(v) ?? 99) <= K) vvis.add(v);
+      if (cMain.has(v) || visibleChangedNodeIds.has(v) || (depthD.get(v) ?? 99) <= K) vvis.add(v);
     }
     const addReach = (g: VisibleGroupDraft) => {
       for (const n of g.nodeIds) if (V0.has(n)) vvis.add(n);
@@ -568,7 +577,8 @@ export function buildViewModel(bundle: AnalysisBundle, baseConfig: EffectiveConf
   const hiddenCallersOf = (nodeId: string): string[] => {
     const out: string[] = [];
     for (const e of unionIn.get(nodeId) ?? []) {
-      if (!V0.has(e.from)) out.push(e.from);
+      // 被排除的变更节点视为不存在，不作为「被排除的上游调用方」计数
+      if (!V0.has(e.from) && !hiddenChangedNodeIds.has(e.from)) out.push(e.from);
     }
     return sortByNodeKey(out);
   };
@@ -745,7 +755,8 @@ export function buildViewModel(bundle: AnalysisBundle, baseConfig: EffectiveConf
     const vmNode: ViewModelNode = {
       id,
       key: n.key,
-      state: n.state,
+      // 只有本次实际可见的变更对象才按 added / deleted / modified 展示；其余（含被排除的变更节点）一律按上下文样式
+      state: change ? n.state : 'context',
       display: n.display,
       owner: n.ownerChain.join('.'),
       name: n.name,

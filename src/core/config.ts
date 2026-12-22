@@ -44,12 +44,32 @@ export function defaultDataDir(): string {
   return path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'xuji-review');
 }
 
-/** 每个仓库一份配置：<dataDir>/projects/<仓库名>-<路径哈希>.yml（大小写不敏感平台按小写路径区分）。 */
-export function projectConfigFile(repoRoot: string, dataDir = defaultDataDir()): string {
+/** 每个仓库一个稳定标识：<仓库名>-<规范化路径哈希>（大小写不敏感平台按小写路径区分）。 */
+export function projectSlug(repoRoot: string): string {
   const abs = path.resolve(repoRoot);
   const key = hashOf({ repo: process.platform === 'win32' ? abs.toLowerCase() : abs }).slice(0, 12);
   const base = path.basename(abs).replace(/[^\w.-]+/g, '_').slice(0, 40) || 'repo';
-  return path.join(dataDir, 'projects', `${base}-${key}.yml`);
+  return `${base}-${key}`;
+}
+
+/** 每个仓库一份配置：<dataDir>/projects/<仓库名>-<路径哈希>.yml。 */
+export function projectConfigFile(repoRoot: string, dataDir = defaultDataDir()): string {
+  return path.join(dataDir, 'projects', `${projectSlug(repoRoot)}.yml`);
+}
+
+/** 项目分析产物目录（软件数据目录下，不写入被分析的仓库）：<dataDir>/cache/<项目标识>/。 */
+export function projectCacheDir(repoRoot: string, dataDir = defaultDataDir()): string {
+  return path.join(path.resolve(dataDir), 'cache', projectSlug(repoRoot));
+}
+
+/** 默认 bundle 路径：<dataDir>/cache/<项目标识>/bundle.json。 */
+export function projectBundleFile(repoRoot: string, dataDir = defaultDataDir()): string {
+  return path.join(projectCacheDir(repoRoot, dataDir), 'bundle.json');
+}
+
+/** 快照缓存目录：<dataDir>/cache/<项目标识>/snapshots/。 */
+export function projectSnapshotDir(repoRoot: string, dataDir = defaultDataDir()): string {
+  return path.join(projectCacheDir(repoRoot, dataDir), 'snapshots');
 }
 
 export function resolveConfigPath(repoRoot: string, configPath?: string | null, dataDir?: string): string {

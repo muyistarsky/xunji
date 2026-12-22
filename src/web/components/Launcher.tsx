@@ -521,7 +521,7 @@ export function Launcher({ bridge, state }: LauncherProps) {
               </span>
             </button>
             <span className="launch-actions-note">
-              结果写入 <code>&lt;仓库&gt;/.review-graph/bundle.json</code>（临时分析产物），项目配置保存在软件数据目录
+              结果与快照缓存写入软件数据目录（不写入被分析的仓库）
             </span>
           </div>
         </form>
@@ -545,8 +545,7 @@ export function Launcher({ bridge, state }: LauncherProps) {
         )}
 
         <footer className="launch-foot">
-          分析只读取 Git 对象与源码，写入仓库下的 <code>.review-graph/bundle.json</code> 与 <code>.git/rgraph-cache</code> 快照缓存，不修改工作区文件；
-          排除规则等项目配置保存在软件数据目录（%APPDATA%/xuji-review），不会写入被分析的仓库。
+          分析只读取 Git 对象与源码，分析结果（bundle.json）、快照缓存与项目配置都写入软件数据目录（%APPDATA%/xuji-review），不写入被分析的仓库，也不修改工作区文件。
         </footer>
       </div>
     </div>

@@ -384,6 +384,12 @@ button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .diff-row.del .ln{color:#B77F77}
 .diff-row.del .sg{color:#B23A2F;font-weight:700}
 .diff-row.hunk{display:block;width:auto;background:#F2EFE7;color:#7B7466;font-size:9.6px;padding:4px 10px;border-top:1px solid #E8E4DA;border-bottom:1px solid #E8E4DA;margin:4px 0;white-space:pre-wrap;overflow-wrap:anywhere}
+.diff-more-row{display:flex;align-items:center;justify-content:center;gap:5px;width:100%;border:0;border-top:1px dashed #DDD8CC;border-bottom:1px dashed #DDD8CC;background:#F7F5EF;color:#7B7466;font-family:var(--mono);font-size:10px;line-height:1.5;padding:4px 8px;margin:3px 0;cursor:pointer;letter-spacing:.02em;transition:background .13s,color .13s}
+.diff-more-row:hover{background:#EEF2FB;color:var(--accent-deep)}
+.diff-more-row:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.diff-more-row .dm-eq{color:#B3AD9F}
+.diff-more-row .dm-count{color:#999488;font-size:9.4px}
+.diff-more-row:hover .dm-eq,.diff-more-row:hover .dm-count{color:var(--accent-deep)}
 .tok-kw{color:#7A3E9D}
 .tok-str{color:#96501D}
 .tok-num{color:#1A6C8C}

@@ -3,11 +3,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { sha256Hex, type AnalysisBundle, type CallEdge, type ChangeObject, type MethodNode, type SnapshotMethod } from '../src/core/index.js';
+import { projectCacheDir, sha256Hex, type AnalysisBundle, type CallEdge, type ChangeObject, type MethodNode, type SnapshotMethod } from '../src/core/index.js';
 import { startServer, type RunningServer } from '../src/server.js';
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const workRoot = fs.mkdtempSync(path.join(projectRoot, '.tmp', 'srv-test-'));
+const dataDir = path.join(workRoot, 'data');
 
 const HEAD_OID = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
 const BASE_OID = '0f1e2d3c4b5a69788796a5b4c3d2e1f001234567';
@@ -136,19 +137,19 @@ let running: RunningServer;
 
 beforeAll(async () => {
   repoDir = path.join(workRoot, 'repo');
-  bundlePath = path.join(repoDir, '.review-graph', 'bundle.json');
+  bundlePath = path.join(workRoot, 'bundle.json');
   webDir = path.join(workRoot, 'web');
   fs.mkdirSync(path.dirname(bundlePath), { recursive: true });
   fs.mkdirSync(webDir, { recursive: true });
   fs.writeFileSync(bundlePath, JSON.stringify(testBundle()), 'utf8');
   fs.writeFileSync(path.join(webDir, 'index.html'), '<!doctype html><title>web</title><div id="root"></div>', 'utf8');
 
-  // 快照缓存：.git/rgraph-cache/snapshots/<head oid>/src/A.java
-  const snapDir = path.join(repoDir, '.git', 'rgraph-cache', 'snapshots', HEAD_OID, 'src');
+  // 快照缓存：<dataDir>/cache/<项目标识>/snapshots/<head oid>/src/A.java
+  const snapDir = path.join(projectCacheDir(repoDir, dataDir), 'snapshots', HEAD_OID, 'src');
   fs.mkdirSync(snapDir, { recursive: true });
   fs.writeFileSync(path.join(snapDir, 'A.java'), SOURCE_A, 'utf8');
 
-  running = await startServer({ bundlePath, repo: repoDir, webDir, port: 0, dataDir: path.join(workRoot, 'data') });
+  running = await startServer({ bundlePath, repo: repoDir, webDir, port: 0, dataDir });
 });
 
 afterAll(async () => {
@@ -302,7 +303,7 @@ describe('本地只读服务 /api/source', () => {
   });
 
   it('快照文件内容与 fileHash 不匹配时返回 404 source-unavailable', async () => {
-    const cacheFile = path.join(repoDir, '.git', 'rgraph-cache', 'snapshots', HEAD_OID, 'src', 'A.java');
+    const cacheFile = path.join(projectCacheDir(repoDir, dataDir), 'snapshots', HEAD_OID, 'src', 'A.java');
     const original = fs.readFileSync(cacheFile, 'utf8');
     try {
       fs.writeFileSync(cacheFile, original + '// tampered\n', 'utf8');

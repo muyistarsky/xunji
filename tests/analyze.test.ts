@@ -26,6 +26,8 @@ let dataDir: string;
 let bundle: AnalysisBundle;
 let configSource: 'file' | 'default';
 let configPath: string;
+let cacheDir: string;
+let bundlePath: string;
 
 beforeAll(() => {
   repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-analyze-repo-'));
@@ -97,6 +99,8 @@ beforeAll(() => {
   bundle = res.bundle;
   configSource = res.configSource;
   configPath = res.configPath;
+  cacheDir = res.cacheDir;
+  bundlePath = res.bundlePath;
 });
 
 afterAll(() => {
@@ -150,7 +154,10 @@ describe('analyze：片段分类、package/import 过滤与非 Java 变更', () 
   });
 
   it('快照缓存同时写入非 Java 文件，供 /api/lines 读取完整代码', () => {
-    const headCache = path.join(repoDir, '.git', 'rgraph-cache', 'snapshots', bundle.meta.head, 'config', 'app.yml');
+    expect(cacheDir.startsWith(dataDir)).toBe(true);
+    expect(bundlePath.startsWith(dataDir)).toBe(true);
+    expect(fs.existsSync(path.join(repoDir, '.review-graph'))).toBe(false);
+    const headCache = path.join(cacheDir, 'snapshots', bundle.meta.head, 'config', 'app.yml');
     expect(fs.existsSync(headCache)).toBe(true);
     expect(fs.readFileSync(headCache, 'utf8')).toContain('port: 8080');
   });

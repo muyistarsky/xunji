@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { hashOf, sha256Hex } from './canonical.js';
-import { appendCliOverrides, configHash, ConfigError, loadConfig } from './config.js';
+import { appendCliOverrides, configHash, ConfigError, defaultDataDir, loadConfig, projectBundleFile, projectCacheDir } from './config.js';
 import { buildDiffArtifacts } from './diff.js';
 import {
   findRepoRoot,
@@ -55,7 +55,12 @@ export interface AnalyzeResult {
   configSource: 'file' | 'default';
   configPath: string;
   repoRoot: string;
-  gitDir: string;
+  /** 软件数据目录（项目配置、bundle 与快照缓存所在处） */
+  dataDir: string;
+  /** 项目分析产物目录：<dataDir>/cache/<项目标识>/ */
+  cacheDir: string;
+  /** 默认 bundle 路径：<cacheDir>/bundle.json */
+  bundlePath: string;
 }
 
 interface LineLookupEntry {
@@ -83,7 +88,10 @@ interface Stats {
 export function analyze(options: AnalyzeOptions): AnalyzeResult {
   const progress = options.onProgress ?? (() => {});
   const repoRoot = path.resolve(options.repo);
-  const loaded = loadConfig(repoRoot, options.configPath, { dataDir: options.dataDir });
+  const dataDir = path.resolve(options.dataDir ?? defaultDataDir());
+  const cacheDir = projectCacheDir(repoRoot, dataDir);
+  const bundlePath = projectBundleFile(repoRoot, dataDir);
+  const loaded = loadConfig(repoRoot, options.configPath, { dataDir });
   const configPath = loaded.configPath;
   let config = loaded.config;
   const configSource: 'file' | 'default' = loaded.source;
@@ -104,24 +112,32 @@ export function analyze(options: AnalyzeOptions): AnalyzeResult {
   progress('读取快照并解析 Java 文件');
   const baseRaw = readJavaSnapshot(repoRoot, range.base);
   const headRaw = readJavaSnapshot(repoRoot, range.head);
-  // 非 Java 变更文件也写入快照缓存，供抽屉按需读取更多代码上下文
+  // 非 Java 变更文件也写入快照缓存，并在分析阶段直接用于构造完整文件 diff
   const extraBase: SnapshotFile[] = [];
   const extraHead: SnapshotFile[] = [];
+  const nonJavaBase = new Map<string, string>();
+  const nonJavaHead = new Map<string, string>();
   for (const cf of changedFiles) {
     const oldRel = cf.status === 'D' ? cf.newPath : cf.oldPath ?? cf.newPath;
     const newRel = cf.newPath;
     if ((cf.status === 'D' ? oldRel : newRel).endsWith('.java')) continue;
     if (cf.status !== 'A') {
       const c = readFileAtRevision(repoRoot, range.base, oldRel);
-      if (c !== null) extraBase.push({ path: oldRel, blobOid: '', content: c });
+      if (c !== null) {
+        extraBase.push({ path: oldRel, blobOid: '', content: c });
+        nonJavaBase.set(oldRel, c);
+      }
     }
     if (cf.status !== 'D') {
       const c = readFileAtRevision(repoRoot, range.head, newRel);
-      if (c !== null) extraHead.push({ path: newRel, blobOid: '', content: c });
+      if (c !== null) {
+        extraHead.push({ path: newRel, blobOid: '', content: c });
+        nonJavaHead.set(newRel, c);
+      }
     }
   }
-  writeSnapshotCache(repoRoot, range.base, [...baseRaw, ...extraBase]);
-  writeSnapshotCache(repoRoot, range.head, [...headRaw, ...extraHead]);
+  writeSnapshotCache(cacheDir, range.base, [...baseRaw, ...extraBase]);
+  writeSnapshotCache(cacheDir, range.head, [...headRaw, ...extraHead]);
 
   const parseCache = new Map<string, ParsedJavaFile>();
   const parseAll = (files: SnapshotFile[]): ParsedJavaFile[] =>
@@ -202,53 +218,74 @@ export function analyze(options: AnalyzeOptions): AnalyzeResult {
         path: newPath,
         sites: [{ path: newPath, line: 1 }],
       });
-      const headModel = headParsedByPath.get(newPath);
-      void headModel;
-      if (hunks.length === 0) {
+      const nonJavaMeta: FragmentMeta = {
+        ownerKind: '非方法变更 · 未解析文件',
+        owner: '',
+        name: path.basename(newPath),
+        display: newPath,
+        label: newPath,
+        signature: undefined,
+      };
+      const fileStatus: ChangeObject['status'] = cf.status === 'A' ? 'added' : cf.status === 'D' ? 'deleted' : 'modified';
+      const baseText = nonJavaBase.get(oldPath);
+      const headText = nonJavaHead.get(newPath);
+      if (baseText === undefined && headText === undefined) {
+        // 二进制 / 无文本内容：保留一个文件级条目，不伪造文本 diff
         unsupportedChanges.push(
           buildNonMethodChange({
             path: newPath,
             oldPath: cf.status === 'R' ? oldPath : undefined,
-            status: cf.status === 'A' ? 'added' : cf.status === 'D' ? 'deleted' : 'modified',
+            status: fileStatus,
             oldStart: 1,
             oldCodes: [],
             newStart: 1,
             newCodes: [],
             stats: { add: cf.add, del: cf.del },
-            meta: {
-              ownerKind: '非方法变更 · 未解析文件',
-              owner: '',
-              name: path.basename(newPath),
-              display: newPath,
-              label: newPath,
-              signature: undefined,
-            },
+            meta: nonJavaMeta,
           }),
         );
       } else {
-        hunks.forEach((h, hi) => {
-          unsupportedChanges.push(
-            buildNonMethodChange({
-              path: newPath,
-              oldPath: cf.status === 'R' ? oldPath : undefined,
-              status: cf.status === 'A' ? 'added' : cf.status === 'D' ? 'deleted' : 'modified',
-              oldStart: h.oldStart,
-              oldCodes: h.del,
-              newStart: h.newStart,
-              newCodes: h.add,
-              stats: { add: h.add.length, del: h.del.length },
-              meta: {
-                ownerKind: '非方法变更 · 未解析文件',
-                owner: '',
-                name: path.basename(newPath),
-                display: newPath,
-                label: newPath,
-                signature: undefined,
-              },
-              hunkIndex: hi,
-            }),
-          );
-        });
+        const baseLines = baseText !== undefined ? splitFileLines(baseText) : [];
+        const headLines = headText !== undefined ? splitFileLines(headText) : [];
+        const artifacts = buildDiffArtifacts(baseLines, 1, headLines, 1);
+        let firstNew: number | undefined;
+        let lastNew: number | undefined;
+        let firstOld: number | undefined;
+        let lastOld: number | undefined;
+        let addCount = 0;
+        let delCount = 0;
+        for (const l of artifacts.unified) {
+          if (l.t === 'add') {
+            addCount++;
+            if (l.newN !== undefined) {
+              if (firstNew === undefined) firstNew = l.newN;
+              lastNew = l.newN;
+            }
+          } else if (l.t === 'del') {
+            delCount++;
+            if (l.oldN !== undefined) {
+              if (firstOld === undefined) firstOld = l.oldN;
+              lastOld = l.oldN;
+            }
+          }
+        }
+        const rangeStart = firstNew ?? firstOld ?? 1;
+        const rangeEnd = lastNew ?? lastOld ?? rangeStart;
+        unsupportedChanges.push(
+          buildNonMethodChange({
+            path: newPath,
+            oldPath: cf.status === 'R' ? oldPath : undefined,
+            status: fileStatus,
+            oldStart: 1,
+            oldCodes: baseLines,
+            newStart: 1,
+            newCodes: headLines,
+            stats: { add: addCount, del: delCount },
+            meta: nonJavaMeta,
+            artifacts,
+            lineRange: [rangeStart, Math.max(rangeStart, rangeEnd)],
+          }),
+        );
       }
       continue;
     }
@@ -362,7 +399,10 @@ export function analyze(options: AnalyzeOptions): AnalyzeResult {
       (a.newStart - b.newStart) ||
       a.hunkIndex - b.hunkIndex,
   );
+  const changedFileByNewPath = new Map(changedFiles.map((cf) => [cf.newPath, cf]));
   for (const frag of javaFragments) {
+    // 纯结构噪声（例如单独一行的 "}" 或空行）不作为 diff 节点
+    if (isStructuralNoise(frag.oldCodes, frag.newCodes)) continue;
     // 纯删除片段按 base 快照分类（head 里对应声明可能已不存在）；其余按 head 快照
     const fileModel =
       frag.newCodes.length > 0
@@ -370,8 +410,38 @@ export function analyze(options: AnalyzeOptions): AnalyzeResult {
         : (baseParsedByPath.get(frag.oldPath ?? frag.path) ?? headParsedByPath.get(frag.path) ?? null);
     const meta = classifyFragment(frag.path, fileModel, frag.oldStart, frag.oldCodes, frag.newStart, frag.newCodes);
     if (!meta) continue; // package / import 差异不展示
-    const status: ChangeObject['status'] =
-      frag.oldCodes.length > 0 && frag.newCodes.length > 0 ? 'modified' : frag.newCodes.length > 0 ? 'added' : 'deleted';
+
+    const fileChange = changedFileByNewPath.get(frag.path);
+    const isTypeDef = meta.ownerKind.includes('类型定义');
+    // 新增文件已有方法变更时，类声明头部不再单独列一个孤立“类型定义”条目
+    if (isTypeDef && fileChange?.status === 'A' && methodChanges.some((m) => m.path === frag.path)) continue;
+
+    // 非方法片段的状态按文件状态判断：已存在文件中删除字段/成员属于对类的修改，而不是整个文件删除
+    let status: ChangeObject['status'];
+    if (fileChange?.status === 'A') status = 'added';
+    else if (fileChange?.status === 'D') status = 'deleted';
+    else if (frag.oldCodes.length > 0 && frag.newCodes.length === 0) status = 'modified';
+    else if (frag.oldCodes.length > 0 && frag.newCodes.length > 0) status = 'modified';
+    else status = 'added';
+
+    const oldPathForFrag = frag.oldPath ?? frag.path;
+    const baseModel = baseParsedByPath.get(oldPathForFrag) ?? null;
+    const headModel = headParsedByPath.get(frag.path) ?? null;
+    const baseType = enclosingTypeForFragment(baseModel, frag.oldStart, frag.oldCodes.length, null);
+    const headType = enclosingTypeForFragment(headModel, frag.newStart, frag.newCodes.length, baseType);
+    const baseRefType = baseType ?? enclosingTypeForFragment(baseModel, frag.oldStart, frag.oldCodes.length, headType);
+    const headRefType = headType ?? enclosingTypeForFragment(headModel, frag.newStart, frag.newCodes.length, baseType);
+    const baseSlice = baseModel
+      ? sliceTypeLines(baseModel, baseRefType)
+      : { start: 1, lines: [] as string[] };
+    const headSlice = headModel
+      ? sliceTypeLines(headModel, headRefType)
+      : { start: 1, lines: [] as string[] };
+    const trail = headRefType
+      ? headRefType.headerSignature.replace(/\s+/g, ' ').trim().slice(0, 90)
+      : undefined;
+    const artifacts = buildDiffArtifacts(baseSlice.lines, baseSlice.start, headSlice.lines, headSlice.start, trail || undefined);
+
     unsupportedChanges.push(
       buildNonMethodChange({
         path: frag.path,
@@ -384,6 +454,7 @@ export function analyze(options: AnalyzeOptions): AnalyzeResult {
         stats: { add: frag.newCodes.length, del: frag.oldCodes.length },
         meta,
         hunkIndex: frag.hunkIndex,
+        artifacts,
       }),
     );
   }
@@ -525,7 +596,9 @@ export function analyze(options: AnalyzeOptions): AnalyzeResult {
     configSource,
     configPath,
     repoRoot,
-    gitDir: path.join(repoRoot, '.git'),
+    dataDir,
+    cacheDir,
+    bundlePath,
   };
 }
 
@@ -655,6 +728,59 @@ function methodOwnerKind(pair: MethodPair, baseGraph: SnapshotGraph, headGraph: 
   return `${ownerSimple} 类方法`;
 }
 
+function splitFileLines(text: string): string[] {
+  if (text === '') return [];
+  const lines = text.replace(/\r\n/g, '\n').split('\n');
+  if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
+  return lines;
+}
+
+/** 片段是否只有空行 / 括号 / 分号等结构符号（单独一行 "}" 之类的噪声）。 */
+function isStructuralNoise(oldCodes: string[], newCodes: string[]): boolean {
+  const codes = [...oldCodes, ...newCodes].map((l) => l.trim()).filter((l) => l !== '');
+  if (codes.length === 0) return true;
+  return codes.every((l) => /^[{}()\[\];,]+$/.test(l));
+}
+
+function enclosingTypeForFragment(
+  model: ParsedJavaFile | null,
+  start: number,
+  count: number,
+  fallback: ParsedType | null,
+): ParsedType | null {
+  if (!model) return null;
+  if (count > 0 && start >= 1) {
+    const end = start + count - 1;
+    let best: ParsedType | null = null;
+    for (const t of model.types) {
+      if (end >= t.startLine && start <= t.endLine) {
+        if (!best || t.endLine - t.startLine < best.endLine - best.startLine) best = t;
+      }
+    }
+    if (best) return best;
+  }
+  if (fallback) {
+    const chain = fallback.ownerChain.join('.');
+    const hit = model.types.find((t) => t.ownerChain.join('.') === chain);
+    if (hit) return hit;
+  }
+  if (count > 0 && start >= 1) {
+    // 插入行靠近类尾部时，start 可能落在类型边界上
+    const hit = model.types.find((t) => start >= t.startLine && start <= t.endLine);
+    if (hit) return hit;
+  }
+  if (model.types.length === 1) return model.types[0];
+  return null;
+}
+
+function sliceTypeLines(model: ParsedJavaFile, type: ParsedType | null): { start: number; lines: string[] } {
+  if (!type) return { start: 1, lines: model.lines };
+  const start = Math.max(1, type.startLine);
+  const end = Math.min(model.lines.length, type.endLine);
+  if (end < start) return { start, lines: [] };
+  return { start, lines: model.lines.slice(start - 1, end) };
+}
+
 interface FragmentMeta {
   ownerKind: string;
   owner: string;
@@ -776,13 +902,18 @@ function buildNonMethodChange(input: {
   stats: Stats;
   meta: FragmentMeta;
   hunkIndex?: number;
+  /** 完整上下文 diff（方法片段 / 完整类型 / 完整文件）；不传时只用变更行构造 */
+  artifacts?: { before: DiffLine[]; after: DiffLine[]; unified: UnifiedLine[] };
+  /** 显式行号范围；不传时按 old/new 片段推导 */
+  lineRange?: [number, number];
 }): ChangeObject {
   const { oldCodes, newCodes } = input;
   const oldStart = oldCodes.length > 0 ? input.oldStart : input.newStart || 1;
   const newStart = newCodes.length > 0 ? input.newStart : input.oldStart || 1;
-  const artifacts = buildDiffArtifacts(oldCodes, oldStart, newCodes, newStart);
+  const buildArtifacts = input.artifacts ?? buildDiffArtifacts(oldCodes, oldStart, newCodes, newStart);
   const lineRange: [number, number] =
-    newCodes.length > 0 ? [newStart, newStart + newCodes.length - 1] : oldCodes.length > 0 ? [oldStart, oldStart + oldCodes.length - 1] : [1, 1];
+    input.lineRange ??
+    (newCodes.length > 0 ? [newStart, newStart + newCodes.length - 1] : oldCodes.length > 0 ? [oldStart, oldStart + oldCodes.length - 1] : [1, 1]);
   const idSeed = `nonmethod|${input.path}|${input.meta.ownerKind}|${input.meta.display}|${oldStart}|${newStart}|${oldCodes.join('\n')}|${newCodes.join('\n')}`;
   const id = `c_${sha256Hex(idSeed).slice(0, 12)}`;
   return {
@@ -795,9 +926,9 @@ function buildNonMethodChange(input: {
     lineRange,
     stats: { add: input.stats.add, del: input.stats.del },
     diff: {
-      before: artifacts.before.map((l): DiffLine => ({ ...l })),
-      after: artifacts.after.map((l): DiffLine => ({ ...l })),
-      unified: artifacts.unified.map((l): UnifiedLine => ({ ...l })),
+      before: buildArtifacts.before.map((l): DiffLine => ({ ...l })),
+      after: buildArtifacts.after.map((l): DiffLine => ({ ...l })),
+      unified: buildArtifacts.unified.map((l): UnifiedLine => ({ ...l })),
     },
     ownerKind: input.meta.ownerKind,
     owner: input.meta.owner,

@@ -1,6 +1,6 @@
 /**
  * 分析工作进程（由 Electron 主进程通过 child_process.fork 启动，以 ELECTRON_RUN_AS_NODE 方式运行）：
- * 负责执行 analyze 流水线并把 bundle 写到 <repo>/.review-graph/bundle.json，通过 IPC 回报进度与结果。
+ * 负责执行 analyze 流水线并把 bundle 写到软件数据目录（<dataDir>/cache/<项目标识>/bundle.json），通过 IPC 回报进度与结果。
  * 独立进程避免阻塞界面与本地 HTTP 服务，也避免解析失败影响主进程。
  */
 import fs from 'node:fs';
@@ -58,7 +58,7 @@ function main(): void {
     });
     const bundle = res.bundle;
     const text = canonicalJson(bundle);
-    const outPath = path.join(repo, '.review-graph', 'bundle.json');
+    const outPath = res.bundlePath;
     fs.mkdirSync(path.dirname(outPath), { recursive: true });
     fs.writeFileSync(outPath, text + '\n', 'utf8');
 

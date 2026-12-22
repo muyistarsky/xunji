@@ -1,6 +1,6 @@
 /**
  * 本地只读服务：托管 Web UI 并提供 bundle / view / preview / source 四类 API。
- * 不联网、不调用 LLM、不写仓库文件；/api/source 只从 .git/rgraph-cache 快照缓存读取并校验 fileHash。
+ * 不联网、不调用 LLM、不写仓库文件；/api/source 与 /api/lines 只从软件数据目录下的快照缓存读取并校验 fileHash。
  *
  * 桌面版（Electron）可以在没有 bundle 的情况下先启动本服务，随后通过 setBundle() 载入分析结果。
  */
@@ -16,6 +16,7 @@ import {
   defaultConfig,
   defaultDataDir,
   parseConfigText,
+  projectCacheDir,
   projectConfigFile,
   saveConfig,
 } from './core/config.js';
@@ -33,7 +34,7 @@ import { buildViewModel, previewConfig } from './core/view.js';
 export interface ServeOptions {
   /** 不传则在未加载状态下启动，随后用 setBundle() 载入（桌面版流程） */
   bundlePath?: string;
-  /** 仓库根目录（用于定位 .git/rgraph-cache 快照缓存）；默认从 bundle 所在目录向上查找 */
+  /** 仓库根目录（用于定位软件数据目录下的项目快照缓存）；默认从 bundle 所在目录向上查找仓库 */
   repo?: string;
   /** 构建产物目录 dist/web；默认取模块同级的 web 目录 */
   webDir?: string;
@@ -50,7 +51,8 @@ export interface RunningServer {
   /** 当前已载入的 bundle；未加载时为 null */
   readonly bundle: AnalysisBundle | null;
   readonly config: EffectiveConfig;
-  readonly gitDir: string | null;
+  /** 软件数据目录下的项目缓存目录（含 snapshots/）；找不到仓库时为 null */
+  readonly cacheDir: string | null;
   /** 载入（或替换）分析结果；校验失败时抛出带中文提示的 Error，不改变现有状态 */
   setBundle: (bundlePath: string, repo?: string) => BundleResponse;
   /** 卸下当前分析结果，回到「未加载」状态（桌面版切换仓库时使用） */
@@ -203,7 +205,7 @@ function mergeDraftConfig(base: EffectiveConfig, body: any): EffectiveConfig {
 
 function extractMethodSource(
   bundle: AnalysisBundle,
-  gitDir: string | null,
+  cacheDir: string | null,
   nodeId: string,
   sideReq: 'base' | 'head' = 'head',
 ): { status: number; body: unknown } {
@@ -226,12 +228,12 @@ function extractMethodSource(
       error: 'source-unavailable',
       message: '快照中未找到该方法 · fileHash 不匹配或快照已清理',
       diagnostic: 'source-unavailable',
-      hint: 'rgraph analyze --repo . --range <range> --out .review-graph/bundle.json',
+      hint: '重新运行 rgraph analyze 或从桌面端重新分析当前仓库',
     },
   });
-  if (!gitDir) return unavailable();
+  if (!cacheDir) return unavailable();
   const oid = sideReq === 'base' ? bundle.meta.base : bundle.meta.head;
-  const content = readSnapshotCacheFile(gitDir, oid, target.path);
+  const content = readSnapshotCacheFile(cacheDir, oid, target.path);
   if (content === null) return unavailable();
   if (sha256Hex(content) !== target.fileHash) return unavailable();
   const lines = content.split(/\r?\n/);
@@ -314,7 +316,7 @@ export function startServer(options: ServeOptions): Promise<RunningServer> {
   let configSource: 'file' | 'default' = 'default';
   let configFilePath = '';
   let repoRoot: string | null = options.repo ? path.resolve(options.repo) : null;
-  let gitDir: string | null = resolveGitDir(repoRoot);
+  let cacheDir: string | null = repoRoot ? projectCacheDir(repoRoot, dataDir) : null;
 
   const resolveConfigFilePath = (loaded: AnalysisBundle, repo: string | null): string => {
     const metaPath = (loaded.meta.configPath ?? '').trim();
@@ -326,14 +328,14 @@ export function startServer(options: ServeOptions): Promise<RunningServer> {
   const loadBundle = (bundlePath: string, repo?: string): AnalysisBundle => {
     const loaded = readBundleFile(bundlePath);
     const nextRepo = repo ? path.resolve(repo) : findRepoRoot(path.dirname(path.resolve(bundlePath))) ?? repoRoot;
-    const nextGitDir = resolveGitDir(nextRepo);
+    const nextCacheDir = nextRepo ? projectCacheDir(nextRepo, dataDir) : null;
     // 全部校验通过后再替换状态，避免失败时破坏当前视图
     bundle = loaded;
     baseConfig = loaded.meta.effectiveConfig ? cloneConfig(loaded.meta.effectiveConfig) : defaultConfig();
-    configSource = loaded.meta.configSource ?? (fs.existsSync(resolveConfigFilePath(loaded, nextRepo)) ? 'file' : 'default');
+    configSource = loaded.meta.configSource ?? (nextRepo ? (fs.existsSync(resolveConfigFilePath(loaded, nextRepo)) ? 'file' : 'default') : 'default');
     configFilePath = resolveConfigFilePath(loaded, nextRepo);
     repoRoot = nextRepo;
-    gitDir = nextGitDir;
+    cacheDir = nextCacheDir;
     return loaded;
   };
 
@@ -438,7 +440,7 @@ export function startServer(options: ServeOptions): Promise<RunningServer> {
       if (pathname === '/api/source' && req.method === 'GET') {
         const nodeId = url.searchParams.get('nodeId') ?? '';
         const sideReq = url.searchParams.get('side') === 'base' ? 'base' : 'head';
-        const result = extractMethodSource(bundle!, gitDir, nodeId, sideReq);
+        const result = extractMethodSource(bundle!, cacheDir, nodeId, sideReq);
         sendJson(res, result.status, result.body);
         return;
       }
@@ -449,12 +451,12 @@ export function startServer(options: ServeOptions): Promise<RunningServer> {
         const start = Math.max(1, Number(url.searchParams.get('start')) || 1);
         const endRaw = Number(url.searchParams.get('end')) || start;
         const end = Math.max(start, Math.min(endRaw, start + 400));
-        if (!gitDir || !rel) {
+        if (!cacheDir || !rel) {
           sendJson(res, 404, { error: 'source-unavailable', message: '快照不可用' });
           return;
         }
         const oid = side === 'base' ? bundle!.meta.base : bundle!.meta.head;
-        const content = readSnapshotCacheFile(gitDir, oid, rel);
+        const content = readSnapshotCacheFile(cacheDir, oid, rel);
         if (content === null) {
           sendJson(res, 404, {
             error: 'source-unavailable',
@@ -534,8 +536,8 @@ export function startServer(options: ServeOptions): Promise<RunningServer> {
         get config() {
           return baseConfig;
         },
-        get gitDir() {
-          return gitDir;
+        get cacheDir() {
+          return cacheDir;
         },
         setBundle: (bundlePath: string, repo?: string) => {
           const loaded = loadBundle(bundlePath, repo);
@@ -545,7 +547,7 @@ export function startServer(options: ServeOptions): Promise<RunningServer> {
           bundle = null;
           baseConfig = defaultConfig();
           configSource = 'default';
-          gitDir = null;
+          cacheDir = null;
           repoRoot = null;
           configFilePath = '';
         },

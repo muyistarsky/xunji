@@ -20,8 +20,8 @@
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "demo:repo": "node scripts/make-demo-repo.mjs",
-    "demo:analyze": "node dist/cli.js analyze --repo .tmp/checkout-api --range main...HEAD --out .tmp/checkout-api/.review-graph/bundle.json",
-    "demo:serve": "node dist/cli.js serve --bundle .tmp/checkout-api/.review-graph/bundle.json --port 4173"
+    "demo:analyze": "node dist/cli.js analyze --repo .tmp/checkout-api --range main...HEAD --data-dir .tmp/demo-data --out .tmp/demo-data/bundle.json",
+    "demo:serve": "node dist/cli.js serve --bundle .tmp/demo-data/bundle.json --repo .tmp/checkout-api --data-dir .tmp/demo-data --port 4173"
   },
   "dependencies": {
     "commander": "^12.1.0",
