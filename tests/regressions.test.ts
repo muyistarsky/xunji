@@ -254,3 +254,138 @@ describe('回归：上游调用方状态与临时排除后的调用图', () => {
     expect(vm.changeLists.graph).toContain(other.id);
   });
 });
+
+describe('回归：孤立方法变更不会与同文件非方法变更重复显示同一份 diff', () => {
+  let dupRepo: string;
+  let dupData: string;
+  let dupBundle: AnalysisBundle;
+
+  beforeAll(() => {
+    dupRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-dup-repo-'));
+    dupData = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-dup-data-'));
+    git(dupRepo, ['init', '-q', '-b', 'main']);
+    git(dupRepo, ['config', 'user.email', 'probe@example.com']);
+    git(dupRepo, ['config', 'user.name', 'probe']);
+
+    writeFile(
+      dupRepo,
+      'src/demo/LonelyDoc.java',
+      [
+        'package demo;',
+        '/** old doc */',
+        'public class LonelyDoc {',
+        '  private int a = 1;',
+        '  private int b = 2;',
+        '  public void work() {',
+        '    int x = 1;',
+        '  }',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    writeFile(
+      dupRepo,
+      'src/demo/LonelyComment.java',
+      [
+        'package demo;',
+        'public class LonelyComment {',
+        '  public void run() {',
+        '    int y = 1;',
+        '  }',
+        '  // trailing note a',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    git(dupRepo, ['add', '-A']);
+    git(dupRepo, ['commit', '-qm', 'base']);
+    git(dupRepo, ['checkout', '-qb', 'feat']);
+
+    // LonelyDoc：孤立方法 work 变更 + 类注释变更 + 删除字段 b
+    writeFile(
+      dupRepo,
+      'src/demo/LonelyDoc.java',
+      [
+        'package demo;',
+        '/** new doc */',
+        'public class LonelyDoc {',
+        '  private int a = 1;',
+        '  public void work() {',
+        '    int x = 2;',
+        '  }',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    // LonelyComment：孤立方法 run 变更 + 类体末尾注释变更
+    writeFile(
+      dupRepo,
+      'src/demo/LonelyComment.java',
+      [
+        'package demo;',
+        'public class LonelyComment {',
+        '  public void run() {',
+        '    int y = 2;',
+        '  }',
+        '  // trailing note b',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    git(dupRepo, ['add', '-A']);
+    git(dupRepo, ['commit', '-qm', 'feat']);
+
+    dupBundle = analyze({ repo: dupRepo, range: 'main...feat', dataDir: dupData }).bundle;
+  });
+
+  afterAll(() => {
+    fs.rmSync(dupRepo, { recursive: true, force: true });
+    fs.rmSync(dupData, { recursive: true, force: true });
+  });
+
+  const changedLines = (c: ChangeObject): string[] =>
+    c.diff.unified.filter((l) => l.t === 'del' || l.t === 'add').map((l) => l.code.trim());
+
+  it('类注释变更归为“类级注释”而不是文件级，且 diff 只包含注释与上下文', () => {
+    const list = dupBundle.changes.filter((c) => c.path === 'src/demo/LonelyDoc.java');
+    const doc = list.find((c) => c.kind === 'nonmethod' && c.ownerKind.includes('类级注释'))!;
+    expect(doc).toBeTruthy();
+    expect(list.some((c) => c.kind === 'nonmethod' && c.ownerKind.includes('文件级'))).toBe(false);
+    expect(doc.display).toBe('LonelyDoc');
+    const changed = changedLines(doc);
+    expect(changed).toEqual(['/** old doc */', '/** new doc */']);
+    // 同文件的方法变更不会被裹进非方法条目的 diff
+    expect(doc.diff.unified.every((l) => !l.code.includes('int x'))).toBe(true);
+  });
+
+  it('孤立列表中的方法变更与非方法变更 diff 不再相同', () => {
+    const vm = buildViewModel(dupBundle, dupBundle.meta.effectiveConfig!);
+    const iso = vm.changeLists.isolated.map((id) => dupBundle.changes.find((c) => c.id === id)!);
+    const method = iso.find((c) => c.kind === 'method' && c.display === 'LonelyDoc.work')!;
+    expect(method).toBeTruthy();
+    const doc = iso.find((c) => c.kind === 'nonmethod' && c.ownerKind.includes('类级注释'))!;
+    expect(doc).toBeTruthy();
+    const sig = (c: ChangeObject) => c.diff.unified.map((l) => `${l.t}:${l.code}`).join('\n');
+    expect(sig(doc)).not.toBe(sig(method));
+    expect(changedLines(method)).toEqual(['int x = 1;', 'int x = 2;']);
+    // 类体注释（初始化块）同样只显示自身变更
+    const comment = iso.find((c) => c.kind === 'nonmethod' && c.path === 'src/demo/LonelyComment.java')!;
+    expect(comment).toBeTruthy();
+    expect(changedLines(comment)).toEqual(['// trailing note a', '// trailing note b']);
+    expect(comment.diff.unified.every((l) => !l.code.includes('int y'))).toBe(true);
+    const commentMethod = iso.find((c) => c.kind === 'method' && c.display === 'LonelyComment.run')!;
+    expect(sig(comment)).not.toBe(sig(commentMethod));
+  });
+
+  it('字段变更条目 diff 只包含字段自身变更与类上下文，不含同文件方法变更行', () => {
+    const field = dupBundle.changes.find(
+      (c) => c.path === 'src/demo/LonelyDoc.java' && c.kind === 'nonmethod' && c.ownerKind.includes('字段'),
+    )!;
+    expect(field).toBeTruthy();
+    expect(field.stats).toEqual({ add: 0, del: 1 });
+    const changed = changedLines(field);
+    expect(changed).toEqual(['private int b = 2;']);
+    expect(field.diff.unified.some((l) => l.t === 'ctx' && l.code.includes('public class LonelyDoc'))).toBe(true);
+    expect(field.diff.unified.every((l) => !l.code.includes('int x'))).toBe(true);
+  });
+});

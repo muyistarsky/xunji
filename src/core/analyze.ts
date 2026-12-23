@@ -431,16 +431,22 @@ export function analyze(options: AnalyzeOptions): AnalyzeResult {
     const headType = enclosingTypeForFragment(headModel, frag.newStart, frag.newCodes.length, baseType);
     const baseRefType = baseType ?? enclosingTypeForFragment(baseModel, frag.oldStart, frag.oldCodes.length, headType);
     const headRefType = headType ?? enclosingTypeForFragment(headModel, frag.newStart, frag.newCodes.length, baseType);
-    const baseSlice = baseModel
-      ? sliceTypeLines(baseModel, baseRefType)
-      : { start: 1, lines: [] as string[] };
-    const headSlice = headModel
-      ? sliceTypeLines(headModel, headRefType)
-      : { start: 1, lines: [] as string[] };
     const trail = headRefType
       ? headRefType.headerSignature.replace(/\s+/g, ' ').trim().slice(0, 90)
       : undefined;
-    const artifacts = buildDiffArtifacts(baseSlice.lines, baseSlice.start, headSlice.lines, headSlice.start, trail || undefined);
+    // 非方法片段只带「自身变更行 + 紧邻的未变更上下文」，不会把同文件其它方法的变更裹进 diff，
+    // 避免孤立列表里出现与某个方法变更“看起来一样”的重复条目。
+    const artifacts = buildFragmentDiffArtifacts({
+      baseModel,
+      headModel,
+      baseType: baseRefType,
+      headType: headRefType,
+      oldStart: frag.oldStart,
+      oldCodes: frag.oldCodes,
+      newStart: frag.newStart,
+      newCodes: frag.newCodes,
+      trail: trail || undefined,
+    });
 
     unsupportedChanges.push(
       buildNonMethodChange({
@@ -773,12 +779,91 @@ function enclosingTypeForFragment(
   return null;
 }
 
-function sliceTypeLines(model: ParsedJavaFile, type: ParsedType | null): { start: number; lines: string[] } {
-  if (!type) return { start: 1, lines: model.lines };
-  const start = Math.max(1, type.startLine);
-  const end = Math.min(model.lines.length, type.endLine);
-  if (end < start) return { start, lines: [] };
-  return { start, lines: model.lines.slice(start - 1, end) };
+/** 非方法片段 diff 默认带入的未变更上下文行数。 */
+const FRAGMENT_CONTEXT_LINES = 6;
+
+/** 类型/文件行范围（1-based，闭区间）；片段不在类型范围内时退回整份文件。 */
+function fragmentBounds(model: ParsedJavaFile, type: ParsedType | null, start: number, count: number): [number, number] {
+  if (type && start >= type.startLine && start <= type.endLine) return [type.startLine, type.endLine];
+  void count;
+  return [1, Math.max(1, model.lines.length)];
+}
+
+/**
+ * 为非方法片段构造 diff：只包含片段自身的增删行，以及上下各最多 FRAGMENT_CONTEXT_LINES 行
+ * 「两侧完全一致」的未变更上下文。遇到另一个变更点立即停止，保证不会把同文件其它变更
+ * 裹进本片段的 diff（此前整类切片会让孤立条目与方法条目显示几乎相同的 diff）。
+ */
+function buildFragmentDiffArtifacts(input: {
+  baseModel: ParsedJavaFile | null;
+  headModel: ParsedJavaFile | null;
+  baseType: ParsedType | null;
+  headType: ParsedType | null;
+  oldStart: number;
+  oldCodes: string[];
+  newStart: number;
+  newCodes: string[];
+  trail?: string;
+}): { before: DiffLine[]; after: DiffLine[]; unified: UnifiedLine[] } {
+  const { baseModel, headModel, oldCodes, newCodes } = input;
+  const oldStart = oldCodes.length > 0 ? input.oldStart : input.newStart || 1;
+  const newStart = newCodes.length > 0 ? input.newStart : input.oldStart || 1;
+
+  if (!baseModel || !headModel) {
+    const model = headModel ?? baseModel;
+    if (!model) return buildDiffArtifacts(oldCodes, oldStart, newCodes, newStart, input.trail);
+    const isHead = !!headModel;
+    const start = isHead ? newStart : oldStart;
+    const codes = isHead ? newCodes : oldCodes;
+    const type = isHead ? input.headType : input.baseType;
+    const [low, high] = fragmentBounds(model, type, start, codes.length);
+    const beforeCount = Math.min(FRAGMENT_CONTEXT_LINES, Math.max(0, start - low));
+    const afterStart = start + codes.length;
+    const afterCount = Math.min(FRAGMENT_CONTEXT_LINES, Math.max(0, high - afterStart + 1));
+    const lines = [
+      ...model.lines.slice(start - 1 - beforeCount, start - 1),
+      ...codes,
+      ...model.lines.slice(afterStart - 1, afterStart - 1 + afterCount),
+    ];
+    const startLine = start - beforeCount;
+    return isHead
+      ? buildDiffArtifacts([], startLine, lines, startLine, input.trail)
+      : buildDiffArtifacts(lines, startLine, [], startLine, input.trail);
+  }
+
+  const [baseLow, baseHigh] = fragmentBounds(baseModel, input.baseType, oldStart, oldCodes.length);
+  const [headLow, headHigh] = fragmentBounds(headModel, input.headType, newStart, newCodes.length);
+  const inBase = (idx: number) => idx >= baseLow - 1 && idx <= baseHigh - 1 && idx >= 0 && idx < baseModel.lines.length;
+  const inHead = (idx: number) => idx >= headLow - 1 && idx <= headHigh - 1 && idx >= 0 && idx < headModel.lines.length;
+
+  let beforeCount = 0;
+  for (let k = 1; k <= FRAGMENT_CONTEXT_LINES; k++) {
+    const bi = oldStart - 1 - k;
+    const hi = newStart - 1 - k;
+    if (!inBase(bi) || !inHead(hi)) break;
+    if (baseModel.lines[bi] !== headModel.lines[hi]) break; // 碰到另一个变更点
+    beforeCount++;
+  }
+  let afterCount = 0;
+  for (let k = 0; k < FRAGMENT_CONTEXT_LINES; k++) {
+    const bi = oldStart - 1 + oldCodes.length + k;
+    const hi = newStart - 1 + newCodes.length + k;
+    if (!inBase(bi) || !inHead(hi)) break;
+    if (baseModel.lines[bi] !== headModel.lines[hi]) break; // 碰到另一个变更点
+    afterCount++;
+  }
+
+  const baseLines = [
+    ...baseModel.lines.slice(oldStart - 1 - beforeCount, oldStart - 1),
+    ...oldCodes,
+    ...baseModel.lines.slice(oldStart - 1 + oldCodes.length, oldStart - 1 + oldCodes.length + afterCount),
+  ];
+  const headLines = [
+    ...headModel.lines.slice(newStart - 1 - beforeCount, newStart - 1),
+    ...newCodes,
+    ...headModel.lines.slice(newStart - 1 + newCodes.length, newStart - 1 + newCodes.length + afterCount),
+  ];
+  return buildDiffArtifacts(baseLines, oldStart - beforeCount, headLines, newStart - beforeCount, input.trail);
 }
 
 interface FragmentMeta {
@@ -833,6 +918,34 @@ function classifyFragment(
   for (const t of file.types) {
     if (end >= t.startLine && start <= t.endLine) {
       if (!typeHit || t.endLine - t.startLine < typeHit.endLine - typeHit.startLine) typeHit = t;
+    }
+  }
+
+  // 类型声明上方（类型节点行范围之外）的注释 / 注解：归为类级注释 / 类级注解，
+  // 不再退化成「文件级」条目（否则会与方法变更一起在孤立列表里看起来像重复识别）。
+  if (!typeHit && file.types.length > 0) {
+    const nonEmpty = codes.map((c) => c.trim()).filter((c) => c !== '');
+    if (nonEmpty.length > 0) {
+      const commentOnly = nonEmpty.every((c) => c.startsWith('//') || c.startsWith('/*') || c.startsWith('*'));
+      const annotationOnly = nonEmpty.every((c) => c.startsWith('@'));
+      if (commentOnly || annotationOnly) {
+        const after = file.types
+          .filter((t) => t.startLine > end)
+          .sort((a, b) => a.startLine - b.startLine)[0];
+        const before = file.types
+          .filter((t) => t.endLine < start)
+          .sort((a, b) => b.endLine - a.endLine)[0];
+        const hit = after ?? before ?? file.types[0];
+        const owner = hit.ownerChain.join('.');
+        return {
+          ownerKind: annotationOnly ? '非方法变更 · 类级注解' : '非方法变更 · 类级注释',
+          owner,
+          name: hit.simpleName,
+          display: owner,
+          label: owner,
+          signature: hit.headerSignature,
+        };
+      }
     }
   }
 
