@@ -16,7 +16,7 @@ interface SidebarProps {
   onEntryClick: (entry: EntryGroup) => void;
   onRevealChanges: (ids: string[]) => void;
   onHideChanges: (ids: string[]) => void;
-  onExcludeChange: (id: string) => void;
+  onExcludeChange: (ids: string[]) => void;
   onRestoreChange: (id: string) => void;
 }
 
@@ -107,7 +107,7 @@ function lineLabel(c: { lineRange: [number, number] }): string {
 
 export function Sidebar(props: SidebarProps) {
   const { bundle, vm, config, tab, currentChangeId, highlightRoot, onTab, onOpenChange } = props;
-  const byId = new Map(bundle.changes.map((c) => [c.id, c]));
+  const byId = new Map([...bundle.changes, ...vm.isolated].map((c) => [c.id, c]));
   const nodeById = new Map(vm.nodes.map((n) => [n.id, n]));
 
   /* ------------------------------ 变更页 ------------------------------ */
@@ -139,7 +139,7 @@ export function Sidebar(props: SidebarProps) {
     let extraCls = '';
     if (isolated) {
       const base = lineLabel(c);
-      const kindText = c.kind === 'method' ? '孤立方法变更' : c.ownerKind;
+      const kindText = c.memberIds ? c.ownerKind : c.kind === 'method' ? '孤立方法变更' : c.ownerKind;
       if (revealed) {
         meta = { text: `${base} · 临时显示 · 配置排除`, warn: true };
         extraCls = ' is-temp-row';
@@ -147,18 +147,20 @@ export function Sidebar(props: SidebarProps) {
         meta = { text: `${base} · ${kindText}`, warn: false };
       }
     }
+    const rowName = isolated && c.memberIds ? baseName(c.path) : changeShortName(c);
+    const rowTitle = c.memberIds ? `查看 ${c.path} 的孤立变更 diff（已合并 ${c.memberIds.length} 项）` : `查看 ${c.display} 的 diff（${c.path}）`;
     return (
       <div className="change-row-wrap" key={c.id}>
         <button
           type="button"
           className={`item-row has-exclude${isolated ? ' iso-row' : ''}${extraCls}${active ? ' active' : ''}`}
           data-change={c.id}
-          title={`查看 ${c.display} 的 diff（${c.path}）`}
+          title={rowTitle}
           onClick={() => onOpenChange(c.id)}
         >
           <span className={`glyph ${glyphCls}`}>{glyph}</span>
           <span className="row-main">
-            <span className="row-name">{changeShortName(c)}</span>
+            <span className="row-name">{rowName}</span>
             <span className={`row-meta${meta.warn ? ' warn' : ''}`}>{meta.text}</span>
           </span>
           <span className="row-side">
@@ -173,7 +175,7 @@ export function Sidebar(props: SidebarProps) {
           title="临时排除此变更对象（仅本次会话，不写入排除配置）"
           onClick={(e) => {
             e.stopPropagation();
-            props.onExcludeChange(c.id);
+            props.onExcludeChange(c.memberIds ?? [c.id]);
           }}
         >
           排除

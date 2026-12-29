@@ -134,12 +134,18 @@ function inspectRepo(input: string): RepoPick {
     return { ...base, error: '不是 Git 仓库（未找到 .git 目录）' };
   }
   let branch = '';
+  let dirty = false;
   const locals: string[] = [];
   const remotes: string[] = [];
   try {
     const headOk = gitOut(repo, ['rev-parse', '--verify', '--quiet', 'HEAD']);
     if (!headOk) return { ...base, isGit: true, error: '仓库还没有任何提交，无法分析' };
     branch = gitOut(repo, ['rev-parse', '--abbrev-ref', 'HEAD']);
+    try {
+      dirty = gitOut(repo, ['status', '--porcelain', '--untracked-files=normal']).length > 0;
+    } catch {
+      dirty = false;
+    }
     // 本地与远程分支：排除 origin/HEAD 之类的符号引用
     const refs = gitOut(repo, ['for-each-ref', '--format=%(refname)%09%(refname:short)%09%(symref)', 'refs/heads', 'refs/remotes']);
     for (const line of refs.split(/\r?\n/)) {
@@ -175,6 +181,7 @@ function inspectRepo(input: string): RepoPick {
     path: repo,
     name,
     branch: detached ? '游离 HEAD' : branch,
+    dirty,
     branches,
     defaultBase,
     defaultChanged,

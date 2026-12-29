@@ -19,6 +19,7 @@ import { ChangeDrawer, type DiffTab } from './components/ChangeDrawer.js';
 import { ContextDrawer } from './components/ContextDrawer.js';
 import { ConfigDrawer, type CfgEdit } from './components/ConfigDrawer.js';
 import { Launcher } from './components/Launcher.js';
+import { ReanalyzeDialog } from './components/ReanalyzeDialog.js';
 import type { ElectronState, RgraphBridge } from '../electron/types.js';
 import { yamlFromConfig } from './yaml.js';
 
@@ -92,6 +93,7 @@ export default function App() {
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [electronState, setElectronState] = useState<ElectronState | null>(null);
   const [inLauncher, setInLauncher] = useState(false);
+  const [reanalyzeOpen, setReanalyzeOpen] = useState(false);
 
   const bundleRef = useRef<BundleResponse | null>(null);
   const configRef = useRef<EffectiveConfig | null>(null);
@@ -178,6 +180,7 @@ export default function App() {
       setViewBusy(false);
       setFatal(null);
       setInLauncher(false);
+      setReanalyzeOpen(false);
       setFitNonce((n) => n + 1);
       setLoading(false);
     } catch (e) {
@@ -280,6 +283,12 @@ export default function App() {
     setPreviewError(null);
   }, []);
 
+  const findChangeById = useCallback((id: string): import('../core/types.js').ChangeObject | null => {
+    const b = bundleRef.current;
+    const v = vmRef.current;
+    return b?.changes.find((x) => x.id === id) ?? v?.isolated.find((x) => x.id === id) ?? null;
+  }, []);
+
   const openChange = useCallback(
     (changeId: string, opts: { pan?: boolean; keepHighlight?: boolean } = {}): void => {
       const b = bundleRef.current;
@@ -287,8 +296,8 @@ export default function App() {
       if (!b || !v) return;
       if (v.changeLists.excluded.includes(changeId)) return;
       if (v.changeLists.tempExcluded.includes(changeId)) return;
-      if (!b.changes.some((c) => c.id === changeId)) return;
-      const c = b.changes.find((x) => x.id === changeId)!;
+      const c = findChangeById(changeId);
+      if (!c) return;
       const prev = drawerRef.current;
       const same = !!prev && prev.type === 'change' && prev.changeId === changeId;
       if (!opts.keepHighlight) setHighlightRoot(null);
@@ -304,7 +313,7 @@ export default function App() {
         setFocusRequest({ nodeId: c.nodeId!, nonce: ++focusSeq.current });
       }
     },
-    [],
+    [findChangeById],
   );
 
   const openContext = useCallback((nodeId: string, opts: { pan?: boolean; keepHighlight?: boolean } = {}): void => {
@@ -536,29 +545,43 @@ export default function App() {
   );
 
   const excludeChange = useCallback(
-    (id: string): void => {
+    (ids: string[]): void => {
       const b = bundleRef.current;
       const v = vmRef.current;
       if (!b || !v) return;
-      const c = b.changes.find((x) => x.id === id);
-      if (!c) return;
       const s = sessionRef.current;
-      if (s.excludedChangeIds.includes(id) || v.changeLists.excluded.includes(id)) return;
-      const next: SessionState = { ...s, excludedChangeIds: uniq([...s.excludedChangeIds, id]) };
+      const expanded: string[] = [];
+      const names: string[] = [];
+      for (const id of ids) {
+        const c = findChangeById(id);
+        if (!c) continue;
+        for (const mid of c.memberIds ?? [c.id]) {
+          if (!b.changes.some((x) => x.id === mid)) continue;
+          if (expanded.includes(mid) || s.excludedChangeIds.includes(mid) || v.changeLists.excluded.includes(mid)) continue;
+          expanded.push(mid);
+          names.push(c.kind === 'method' ? c.name : c.display);
+        }
+      }
+      if (!expanded.length) return;
+      const remove = new Set(expanded);
+      const next: SessionState = { ...s, excludedChangeIds: uniq([...s.excludedChangeIds, ...expanded]) };
       const d = drawerRef.current;
-      if (d && d.type === 'change' && d.changeId === id) {
+      if (d && d.type === 'change' && remove.has(d.changeId)) {
         setDrawer(null);
         setSelectedNodeId(null);
         setDiffTab('unified');
       }
       if (highlightRef.current) {
         const ent = v.entries.find((e) => e.rootNodeId === highlightRef.current && e.state !== 'hidden');
-        if (ent && c.nodeId && !ent.nodeIds.some((nid) => nid !== c.nodeId)) setHighlightRoot(null);
+        if (ent) {
+          const changedNodes = b.changes.filter((c) => remove.has(c.id) && c.nodeId).map((c) => c.nodeId!);
+          if (changedNodes.length && changedNodes.every((nid) => !ent.nodeIds.includes(nid))) setHighlightRoot(null);
+        }
       }
       commit(configRef.current!, next);
-      showToast(`已临时排除 ${c.kind === 'method' ? c.name : c.display}（仅本次会话，不写入排除配置）`);
+      showToast(`已临时排除 ${names[0] ?? '变更'}${expanded.length > 1 ? ` 等 ${expanded.length} 项` : ''}（仅本次会话，不写入排除配置）`);
     },
-    [commit, showToast],
+    [commit, findChangeById, showToast],
   );
 
   const restoreChange = useCallback(
@@ -870,7 +893,7 @@ export default function App() {
   }
 
   const changeForDrawer =
-    drawer?.type === 'change' ? bundle.changes.find((c) => c.id === drawer.changeId) ?? null : null;
+    drawer?.type === 'change' ? findChangeById(drawer.changeId) : null;
   const contextForDrawer =
     drawer?.type === 'context' ? vm.nodes.find((n) => n.id === drawer.nodeId) ?? null : null;
   const drawerOpen =
@@ -928,6 +951,7 @@ export default function App() {
         configActive={drawer?.type === 'config'}
         onReset={resetAll}
         onToggleConfig={openConfig}
+        onReanalyze={bridge && electronState?.repo ? () => setReanalyzeOpen(true) : undefined}
         onSwitchRepo={bridge ? () => void switchRepo() : undefined}
       />
 
@@ -1035,6 +1059,18 @@ export default function App() {
         <div className="error-banner" role="alert" style={{ position: 'fixed', left: '50%', top: 68, transform: 'translateX(-50%)', width: 'min(640px, calc(100vw - 32px))' }}>
           <span>视图更新失败：{viewError}。请检查本地服务是否仍在运行。</span>
         </div>
+      )}
+
+      {reanalyzeOpen && bridge && electronState?.repo && (
+        <ReanalyzeDialog
+          bridge={bridge}
+          state={electronState}
+          onClose={() => setReanalyzeOpen(false)}
+          onDone={async () => {
+            await loadReview();
+            setReanalyzeOpen(false);
+          }}
+        />
       )}
 
       <div className={`toast${toastMsg ? ' show' : ''}`} id="toast" role="status" aria-live="polite">

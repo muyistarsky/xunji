@@ -21,6 +21,8 @@ export interface RepoPick {
   name: string;
   /** 当前分支显示名；游离 HEAD 时为「游离 HEAD」 */
   branch: string;
+  /** 当前检出分支的工作区是否有未提交变更 */
+  dirty?: boolean;
   /** 可选分支（本地分支、游离 HEAD、远程分支），供 base / changed 下拉选择 */
   branches: BranchOption[];
   /** 推荐默认值：base 优先 main / master / develop 等主干，changed 为当前分支 */

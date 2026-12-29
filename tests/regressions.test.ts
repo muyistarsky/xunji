@@ -358,23 +358,30 @@ describe('回归：孤立方法变更不会与同文件非方法变更重复显�
     expect(doc.diff.unified.every((l) => !l.code.includes('int x'))).toBe(true);
   });
 
-  it('孤立列表中的方法变更与非方法变更 diff 不再相同', () => {
+  it('同一文件的多个孤立变更（孤立方法 + 非方法片段）在视图层合并为一个文件级条目', () => {
     const vm = buildViewModel(dupBundle, dupBundle.meta.effectiveConfig!);
-    const iso = vm.changeLists.isolated.map((id) => dupBundle.changes.find((c) => c.id === id)!);
-    const method = iso.find((c) => c.kind === 'method' && c.display === 'LonelyDoc.work')!;
-    expect(method).toBeTruthy();
-    const doc = iso.find((c) => c.kind === 'nonmethod' && c.ownerKind.includes('类级注释'))!;
-    expect(doc).toBeTruthy();
-    const sig = (c: ChangeObject) => c.diff.unified.map((l) => `${l.t}:${l.code}`).join('\n');
-    expect(sig(doc)).not.toBe(sig(method));
-    expect(changedLines(method)).toEqual(['int x = 1;', 'int x = 2;']);
-    // 类体注释（初始化块）同样只显示自身变更
-    const comment = iso.find((c) => c.kind === 'nonmethod' && c.path === 'src/demo/LonelyComment.java')!;
-    expect(comment).toBeTruthy();
-    expect(changedLines(comment)).toEqual(['// trailing note a', '// trailing note b']);
-    expect(comment.diff.unified.every((l) => !l.code.includes('int y'))).toBe(true);
-    const commentMethod = iso.find((c) => c.kind === 'method' && c.display === 'LonelyComment.run')!;
-    expect(sig(comment)).not.toBe(sig(commentMethod));
+    // 两个文件，每个文件只展示一个孤立变更选项
+    expect(vm.changeLists.isolated).toHaveLength(2);
+    const docFile = vm.isolated.find((c) => c.path === 'src/demo/LonelyDoc.java')!;
+    expect(docFile).toBeTruthy();
+    const docSources = dupBundle.changes.filter((c) => c.path === 'src/demo/LonelyDoc.java');
+    expect(docFile.memberIds?.length).toBe(docSources.length);
+    expect(docSources.length).toBe(3);
+    for (const s of docSources) expect(docFile.memberIds).toContain(s.id);
+    // 合并后的 diff 依次包含各孤立变更自身的内容（各自只含自己的变更行）
+    expect(changedLines(docFile)).toEqual(
+      expect.arrayContaining(['/** old doc */', '/** new doc */', 'int x = 1;', 'int x = 2;', 'private int b = 2;']),
+    );
+    expect(docFile.diff.unified.some((l) => l.t === 'hunk')).toBe(true);
+    const commentFile = vm.isolated.find((c) => c.path === 'src/demo/LonelyComment.java')!;
+    expect(commentFile).toBeTruthy();
+    expect(commentFile.memberIds?.length).toBe(2);
+    expect(changedLines(commentFile)).toEqual(
+      expect.arrayContaining(['// trailing note a', '// trailing note b', 'int y = 1;', 'int y = 2;']),
+    );
+    // 单个原始变更对象本身仍保持自己的 diff，不互相污染
+    const doc = docSources.find((c) => c.kind === 'nonmethod' && c.ownerKind.includes('类级注释'))!;
+    expect(doc.diff.unified.every((l) => !l.code.includes('int x'))).toBe(true);
   });
 
   it('字段变更条目 diff 只包含字段自身变更与类上下文，不含同文件方法变更行', () => {

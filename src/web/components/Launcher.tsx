@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ElectronState, RecentRepo, RepoPick, RgraphBridge } from '../../electron/types.js';
+import { BranchPicker } from './BranchPicker.js';
 
 interface LauncherProps {
   bridge: RgraphBridge;
@@ -209,58 +210,26 @@ export function Launcher({ bridge, state }: LauncherProps) {
         <span className={info.hasConfig ? 'lrm-ok' : ''} title={info.configPath}>
           {info.hasConfig ? '已保存项目配置（软件目录），将按项目配置分析' : '尚无项目配置（Java 默认排除 **/test/**）'}
         </span>
+        {info.dirty && (
+          <>
+            <span className="lrm-sep">·</span>
+            <span className="lrm-dirty" data-launch="dirty-note">
+              工作区有未提交变更，分析将自动包含
+            </span>
+          </>
+        )}
       </div>
     );
   }, [info]);
 
-  const groups = useMemo(() => {
-    const list = info && !info.error ? info.branches : [];
-    return {
-      local: list.filter((b) => b.kind === 'local'),
-      head: list.filter((b) => b.kind === 'head'),
-      remote: list.filter((b) => b.kind === 'remote'),
-    };
-  }, [info]);
-
-  const hasBranches = groups.local.length + groups.head.length + groups.remote.length > 0;
+  const branches = useMemo(() => (info && !info.error ? info.branches : []), [info]);
+  const hasBranches = branches.length > 0;
   const branchDisabled = busy || !hasBranches;
   const sameBranch = !!baseBranch && baseBranch === changedBranch;
   const compareRange = baseBranch && changedBranch && !sameBranch ? `${baseBranch}...${changedBranch}` : '';
   const canStart = !busy && repoInput.trim().length > 0 && !!baseBranch && !!changedBranch && !sameBranch;
-
-  const renderOptions = () => (
-    <>
-      <option value="">{hasBranches ? '请选择分支…' : '请先选择仓库'}</option>
-      {groups.local.length > 0 && (
-        <optgroup label="本地分支">
-          {groups.local.map((b) => (
-            <option key={b.name} value={b.name}>
-              {b.name}
-              {b.current ? '（当前）' : ''}
-            </option>
-          ))}
-        </optgroup>
-      )}
-      {groups.head.length > 0 && (
-        <optgroup label="当前提交">
-          {groups.head.map((b) => (
-            <option key={b.name} value={b.name}>
-              {b.name}（当前提交 · 游离）
-            </option>
-          ))}
-        </optgroup>
-      )}
-      {groups.remote.length > 0 && (
-        <optgroup label="远程分支">
-          {groups.remote.map((b) => (
-            <option key={b.name} value={b.name}>
-              {b.name}
-            </option>
-          ))}
-        </optgroup>
-      )}
-    </>
-  );
+  const currentBranch = info && !info.error && info.branch && info.branch !== '游离 HEAD' ? info.branch : null;
+  const changedIsCurrent = !!changedBranch && changedBranch === currentBranch;
 
   return (
     <div className="launch-root" data-launch-root>
@@ -357,22 +326,20 @@ export function Launcher({ bridge, state }: LauncherProps) {
               <label htmlFor="launch-base">
                 基准分支 <span className="lf-tag">base</span>
               </label>
-              <div className="launch-select-wrap">
-                <select
-                  id="launch-base"
-                  className={`launch-input launch-select mono${sameBranch ? ' is-invalid' : ''}`}
-                  data-launch="base"
-                  value={baseBranch}
-                  disabled={branchDisabled}
-                  aria-invalid={sameBranch}
-                  onChange={(e) => {
-                    setBaseBranch(e.target.value);
-                    setLocalError(null);
-                  }}
-                >
-                  {renderOptions()}
-                </select>
-              </div>
+              <BranchPicker
+                id="launch-base"
+                launchKey="base"
+                value={baseBranch}
+                options={branches}
+                disabled={branchDisabled}
+                invalid={sameBranch}
+                placeholder="请选择分支…"
+                emptyText="请先选择仓库"
+                onChange={(v) => {
+                  setBaseBranch(v);
+                  setLocalError(null);
+                }}
+              />
             </div>
             <button
               type="button"
@@ -392,22 +359,20 @@ export function Launcher({ bridge, state }: LauncherProps) {
               <label htmlFor="launch-changed">
                 变更分支 <span className="lf-tag">changed</span>
               </label>
-              <div className="launch-select-wrap">
-                <select
-                  id="launch-changed"
-                  className={`launch-input launch-select mono${sameBranch ? ' is-invalid' : ''}`}
-                  data-launch="changed"
-                  value={changedBranch}
-                  disabled={branchDisabled}
-                  aria-invalid={sameBranch}
-                  onChange={(e) => {
-                    setChangedBranch(e.target.value);
-                    setLocalError(null);
-                  }}
-                >
-                  {renderOptions()}
-                </select>
-              </div>
+              <BranchPicker
+                id="launch-changed"
+                launchKey="changed"
+                value={changedBranch}
+                options={branches}
+                disabled={branchDisabled}
+                invalid={sameBranch}
+                placeholder="请选择分支…"
+                emptyText="请先选择仓库"
+                onChange={(v) => {
+                  setChangedBranch(v);
+                  setLocalError(null);
+                }}
+              />
             </div>
           </div>
 
@@ -417,6 +382,8 @@ export function Launcher({ bridge, state }: LauncherProps) {
             ) : compareRange ? (
               <>
                 比较 <code>{compareRange}</code>：以两者 merge-base 为基准，查看 changed 分支相对 base 分支的变更。
+                {changedIsCurrent ? ' 当前分支工作区的未提交变更也将纳入分析。' : ''}
+                {' '}非当前本地分支将优先使用远程跟踪分支（如 <code>origin/分支名</code>）进行比较。
               </>
             ) : (
               '选择 base 与 changed 分支后开始比较。'

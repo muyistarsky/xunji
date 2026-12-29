@@ -8,6 +8,8 @@ interface TopBarProps {
   configActive: boolean;
   onReset: () => void;
   onToggleConfig: () => void;
+  /** 桌面版：在画布内切换分支并重新分析当前仓库 */
+  onReanalyze?: () => void;
   /** 桌面版：关闭当前仓库并回到选择仓库页 */
   onSwitchRepo?: () => void;
 }
@@ -18,7 +20,7 @@ const SEV_LABEL: Record<Diagnostic['severity'], string> = {
   info: '提示',
 };
 
-export function TopBar({ bundle, vm, configActive, onReset, onToggleConfig, onSwitchRepo }: TopBarProps) {
+export function TopBar({ bundle, vm, configActive, onReset, onToggleConfig, onReanalyze, onSwitchRepo }: TopBarProps) {
   const { meta } = bundle;
   const [diagOpen, setDiagOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement | null>(null);
@@ -160,6 +162,23 @@ export function TopBar({ bundle, vm, configActive, onReset, onToggleConfig, onSw
       )}
 
       <div className="top-actions">
+        {onReanalyze && (
+          <button
+            type="button"
+            className="btn btn-accent"
+            data-action="reanalyze"
+            title="在画布内切换 base / changed 分支并重新分析当前仓库"
+            onClick={onReanalyze}
+          >
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <circle cx="4" cy="3.5" r="1.6" />
+              <circle cx="4" cy="12.5" r="1.6" />
+              <circle cx="12" cy="5.5" r="1.6" />
+              <path d="M4 5.1v5.8M4 9.2c0-1.8 1.8-2.2 3.5-2.2H8c1.5 0 2.3-.5 2.3-1.2" />
+            </svg>
+            切换分支 / 重新分析
+          </button>
+        )}
         {onSwitchRepo && (
           <button
             type="button"

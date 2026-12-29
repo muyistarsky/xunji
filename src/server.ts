@@ -232,7 +232,7 @@ function extractMethodSource(
     },
   });
   if (!cacheDir) return unavailable();
-  const oid = sideReq === 'base' ? bundle.meta.base : bundle.meta.head;
+  const oid = sideReq === 'base' ? bundle.meta.base : (bundle.meta.headSnapshot ?? bundle.meta.head);
   const content = readSnapshotCacheFile(cacheDir, oid, target.path);
   if (content === null) return unavailable();
   if (sha256Hex(content) !== target.fileHash) return unavailable();
@@ -455,7 +455,7 @@ export function startServer(options: ServeOptions): Promise<RunningServer> {
           sendJson(res, 404, { error: 'source-unavailable', message: '快照不可用' });
           return;
         }
-        const oid = side === 'base' ? bundle!.meta.base : bundle!.meta.head;
+        const oid = side === 'base' ? bundle!.meta.base : (bundle!.meta.headSnapshot ?? bundle!.meta.head);
         const content = readSnapshotCacheFile(cacheDir, oid, rel);
         if (content === null) {
           sendJson(res, 404, {

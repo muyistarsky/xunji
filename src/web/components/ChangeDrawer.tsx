@@ -28,7 +28,7 @@ interface ChangeDrawerProps {
   onDiffTab: (t: DiffTab) => void;
   onPrev: () => void;
   onNext: () => void;
-  onExclude: (id: string) => void;
+  onExclude: (ids: string[]) => void;
   onClose: () => void;
   onGotoRelation: (rel: ViewRelation) => void;
 }
@@ -436,14 +436,17 @@ export function ChangeDrawer(props: ChangeDrawerProps) {
     );
   } else {
     const unparsed = c.ownerKind.includes('未解析文件');
+    const aggregated = !!c.memberIds && c.memberIds.length > 1;
     relationsBlock = (
       <>
         <div className="dr-callout">
           <InfoIcon />
           <span>
-            {unparsed
-              ? '这是非 Java 文件变更，不做语法解析，按文件保留完整 diff 与代码上下文。'
-              : '这是非方法变更（静态常量、配置或类型定义），没有方法节点，因此不进入上游链路；完整 diff 仍在这里保留。'}
+            {aggregated
+              ? `该文件包含 ${c.memberIds!.length} 项孤立变更，已合并为一个文件级条目展示；diff 只包含这些孤立变更自身的内容，不包含链路图中的方法 diff。`
+              : unparsed
+                ? '这是非 Java 文件变更，不做语法解析，按文件保留完整 diff 与代码上下文。'
+                : '这是非方法变更（静态常量、配置或类型定义），没有方法节点，因此不进入上游链路；完整 diff 仍在这里保留。'}
           </span>
         </div>
         <section className="rel-block">
@@ -516,7 +519,7 @@ export function ChangeDrawer(props: ChangeDrawerProps) {
               className="chip chip-btn excl-action"
               data-action="exclude-change-drawer"
               title="仅本次会话临时排除该变更节点，不写入排除配置"
-              onClick={() => props.onExclude(c.id)}
+              onClick={() => props.onExclude(c.memberIds ?? [c.id])}
             >
               <b>⊘</b>排除本次会话
             </button>

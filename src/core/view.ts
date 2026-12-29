@@ -820,8 +820,11 @@ export function buildViewModel(bundle: AnalysisBundle, baseConfig: EffectiveConf
     ...cIso.map((nodeId) => methodChangeByNode.get(nodeId)?.id).filter((x): x is string => !!x && !hiddenChangeIdSet.has(x)),
     ...bundle.changes.filter((c) => c.kind === 'nonmethod' && !hiddenChangeIdSet.has(c.id)).map((c) => c.id),
   ]);
-  const isolatedIds = [...normalIsolatedIds, ...tempRevealedExcluded];
-  const isolated = isolatedIds.map((id) => changesById.get(id)!).filter(Boolean);
+  // 同一文件的多个孤立变更（多个非方法片段、孤立方法等）在展示层合并为一个「孤立文件」条目，
+  // 合并后的 diff 只包含这些孤立变更自身的内容，不包含已进入链路图的方法 diff。
+  const isolatedAgg = aggregateIsolatedByFile(normalIsolatedIds, changesById);
+  const isolatedIds = [...isolatedAgg.ids, ...tempRevealedExcluded];
+  const isolated = [...isolatedAgg.objects, ...tempRevealedExcluded.map((id) => changesById.get(id)!).filter(Boolean)];
 
   /* ------------------------------ 统计与排除信息 ------------------------------ */
   const patterns = new Set<string>();
@@ -876,7 +879,7 @@ export function buildViewModel(bundle: AnalysisBundle, baseConfig: EffectiveConf
     isolated,
     changeLists: {
       graph: graphChangeIds,
-      isolated: normalIsolatedIds,
+      isolated: isolatedAgg.ids,
       excluded: excludedNotRevealed,
       revealedExcluded: tempRevealedExcluded,
       tempExcluded: tempExcludedIds,
@@ -906,6 +909,104 @@ export function buildViewModel(bundle: AnalysisBundle, baseConfig: EffectiveConf
     cyclePills,
     config,
     diagnostics,
+  };
+}
+
+function hash12(text: string): string {
+  // 与 canonical.sha256Hex 同风格的小型稳定哈希即可（id 只需在 bundle 内唯一）
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (h2 >>> 0).toString(16).padStart(8, '0') + (h1 >>> 0).toString(16).padStart(8, '0');
+}
+
+function aggregateIsolatedByFile(
+  ids: string[],
+  changesById: Map<string, ChangeObject>,
+): { ids: string[]; objects: ChangeObject[] } {
+  const groupOrder: string[] = [];
+  const groups = new Map<string, ChangeObject[]>();
+  for (const id of ids) {
+    const c = changesById.get(id);
+    if (!c) continue;
+    let list = groups.get(c.path);
+    if (!list) {
+      list = [];
+      groups.set(c.path, list);
+      groupOrder.push(c.path);
+    }
+    list.push(c);
+  }
+  const outIds: string[] = [];
+  const objects: ChangeObject[] = [];
+  for (const file of groupOrder) {
+    const members = groups.get(file)!;
+    if (members.length === 1) {
+      outIds.push(members[0].id);
+      objects.push(members[0]);
+      continue;
+    }
+    const id = `iso_${hash12(`isolated|${file}`)}`;
+    outIds.push(id);
+    objects.push(mergeIsolatedFile(file, id, members));
+  }
+  return { ids: outIds, objects };
+}
+
+function mergeIsolatedFile(file: string, id: string, members: ChangeObject[]): ChangeObject {
+  const base = members[0];
+  const status: ChangeObject['status'] = members.every((m) => m.status === 'added')
+    ? 'added'
+    : members.every((m) => m.status === 'deleted')
+      ? 'deleted'
+      : base.status;
+  let add = 0;
+  let del = 0;
+  let rangeStart = Number.POSITIVE_INFINITY;
+  let rangeEnd = 0;
+  for (const m of members) {
+    add += m.stats.add;
+    del += m.stats.del;
+    rangeStart = Math.min(rangeStart, m.lineRange[0]);
+    rangeEnd = Math.max(rangeEnd, m.lineRange[1]);
+  }
+  const unified: ChangeObject['diff']['unified'] = [];
+  const before: ChangeObject['diff']['before'] = [];
+  const after: ChangeObject['diff']['after'] = [];
+  members.forEach((m, i) => {
+    if (i > 0) {
+      unified.push({
+        t: 'hunk',
+        code: `— ${m.kind === 'method' ? m.display : m.display}`,
+        spans: null,
+      });
+    }
+    for (const l of m.diff.unified) unified.push({ ...l });
+    for (const l of m.diff.before) before.push({ ...l });
+    for (const l of m.diff.after) after.push({ ...l });
+  });
+  return {
+    id,
+    kind: 'nonmethod',
+    status,
+    label: file,
+    path: file,
+    oldPath: members.find((m) => m.oldPath)?.oldPath,
+    lineRange: [Number.isFinite(rangeStart) ? rangeStart : 1, Math.max(rangeEnd, 1)],
+    stats: { add, del },
+    diff: { before, after, unified },
+    ownerKind: `孤立文件 · ${members.length} 项孤立变更`,
+    owner: '',
+    name: path.posix.basename(file.replace(/\\/g, '/')),
+    display: file,
+    simpleFile: path.posix.basename(file.replace(/\\/g, '/')),
+    memberIds: members.map((m) => m.id),
   };
 }
 

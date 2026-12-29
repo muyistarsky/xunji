@@ -16,6 +16,13 @@ export interface BundleMeta {
   baseLabel: string;
   headLabel: string;
   mergeBase: string;
+  /** 实际解析后的比较引用（非当前分支可能解析到 origin/<branch>） */
+  baseRef?: string;
+  headRef?: string;
+  /** 快照缓存中的 head 键：包含工作区未提交变更时与 head 提交 oid 不同 */
+  headSnapshot?: string;
+  /** 变更侧是否包含当前分支工作区的未提交变更 */
+  worktree?: boolean;
   toolVersion: string;
   grammarVersions: GrammarVersions;
   configHash: string;
@@ -127,6 +134,8 @@ export interface ChangeObject {
   display: string;
   signature?: string;
   simpleFile: string;
+  /** 视图层合并展示的孤立文件：对应的原始变更对象 id（非持久化字段） */
+  memberIds?: string[];
 }
 
 export interface MethodSource {

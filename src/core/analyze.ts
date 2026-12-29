@@ -7,9 +7,13 @@ import {
   findRepoRoot,
   getDiffHunks,
   getRepoDisplayName,
+  getWorktreeDiffHunks,
   listChangedFiles,
+  listWorktreeChangedFiles,
   readFileAtRevision,
   readJavaSnapshot,
+  readJavaWorktreeSnapshot,
+  readWorktreeFile,
   resolveRange,
   shortSha,
   writeSnapshotCache,
@@ -100,18 +104,24 @@ export function analyze(options: AnalyzeOptions): AnalyzeResult {
 
   progress('解析 commit range');
   const range = resolveRange(repoRoot, options.range);
+  const worktree = !!range.worktree;
   progress('读取变更文件与 diff');
-  const changedFiles = listChangedFiles(repoRoot, range.base, range.head);
+  const changedFiles = worktree
+    ? listWorktreeChangedFiles(repoRoot, range.base)
+    : listChangedFiles(repoRoot, range.base, range.head);
   const renames = new Map<string, string>();
   for (const cf of changedFiles) {
     if ((cf.status === 'R' || cf.status === 'C') && cf.oldPath) renames.set(cf.oldPath, cf.newPath);
   }
-  const hunksByFile = getDiffHunks(repoRoot, range.base, range.head);
+  const hunksByFile = worktree
+    ? getWorktreeDiffHunks(repoRoot, range.base)
+    : getDiffHunks(repoRoot, range.base, range.head);
   const repoName = getRepoDisplayName(repoRoot);
 
   progress('读取快照并解析 Java 文件');
   const baseRaw = readJavaSnapshot(repoRoot, range.base);
-  const headRaw = readJavaSnapshot(repoRoot, range.head);
+  const headCommittedRaw = worktree ? null : readJavaSnapshot(repoRoot, range.head);
+  const headRaw = worktree ? readJavaWorktreeSnapshot(repoRoot) : headCommittedRaw!;
   // 非 Java 变更文件也写入快照缓存，并在分析阶段直接用于构造完整文件 diff
   const extraBase: SnapshotFile[] = [];
   const extraHead: SnapshotFile[] = [];
@@ -129,15 +139,30 @@ export function analyze(options: AnalyzeOptions): AnalyzeResult {
       }
     }
     if (cf.status !== 'D') {
-      const c = readFileAtRevision(repoRoot, range.head, newRel);
+      const c = worktree ? readWorktreeFile(repoRoot, newRel) : readFileAtRevision(repoRoot, range.head, newRel);
       if (c !== null) {
         extraHead.push({ path: newRel, blobOid: '', content: c });
         nonJavaHead.set(newRel, c);
       }
     }
   }
+  // 工作区快照使用独立缓存键（随未提交内容变化），避免覆盖同提交的已提交快照
+  let headSnapshot = range.head;
+  if (worktree) {
+    const changedPaths = new Set<string>();
+    for (const cf of changedFiles) changedPaths.add(cf.newPath);
+    const fp = sha256Hex(
+      JSON.stringify({
+        base: range.base,
+        files: changedFiles.map((f) => [f.status, f.oldPath ?? '', f.newPath, f.add, f.del, f.binary]),
+        head: headRaw.filter((f) => changedPaths.has(f.path)).map((f) => [f.path, f.content]),
+        nonJava: [...nonJavaHead.entries()].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)),
+      }),
+    );
+    headSnapshot = `${range.head}-worktree-${fp.slice(0, 12)}`;
+  }
   writeSnapshotCache(cacheDir, range.base, [...baseRaw, ...extraBase]);
-  writeSnapshotCache(cacheDir, range.head, [...headRaw, ...extraHead]);
+  writeSnapshotCache(cacheDir, headSnapshot, [...headRaw, ...extraHead]);
 
   const parseCache = new Map<string, ParsedJavaFile>();
   const parseAll = (files: SnapshotFile[]): ParsedJavaFile[] =>
@@ -560,7 +585,16 @@ export function analyze(options: AnalyzeOptions): AnalyzeResult {
 
   const grammarVersions = { java: JAVA_GRAMMAR_VERSION };
   const adapterOptions: Record<string, unknown> = {};
-  const inputHash = hashOf({ toolVersion: TOOL_VERSION, grammarVersions, base: range.base, head: range.head, configHash: configHashValue, adapterOptions });
+  const inputHash = hashOf({
+    toolVersion: TOOL_VERSION,
+    grammarVersions,
+    base: range.base,
+    head: range.head,
+    headSnapshot,
+    worktree,
+    configHash: configHashValue,
+    adapterOptions,
+  });
   const meta = {
     repo: repoName,
     base: range.base,
@@ -569,6 +603,10 @@ export function analyze(options: AnalyzeOptions): AnalyzeResult {
     baseLabel: range.baseLabel,
     headLabel: range.headLabel,
     mergeBase: range.mergeBase,
+    baseRef: range.baseRef,
+    headRef: range.headRef,
+    headSnapshot,
+    worktree,
     toolVersion: TOOL_VERSION,
     grammarVersions,
     configHash: configHashValue,
