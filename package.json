@@ -1,6 +1,6 @@
 {
   "name": "review-graph",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "循迹 / Callgraph Review — 调用图引导的 Git Diff 审查工具（目标语言 Java，实现语言 TypeScript）",
   "type": "module",
