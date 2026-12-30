@@ -140,9 +140,11 @@ export function computeLayout(vm: ViewModel): GraphLayout {
 
   const out = new Map<string, string[]>();
   const inc = new Map<string, string[]>();
+  const inCalls = new Map<string, { from: string; line: number; col: number }[]>();
   for (const id of ids) {
     out.set(id, []);
     inc.set(id, []);
+    inCalls.set(id, []);
   }
   const selfLoop = new Set<string>();
   for (const e of vm.edges) {
@@ -155,6 +157,11 @@ export function computeLayout(vm: ViewModel): GraphLayout {
     if (!o.includes(e.to)) o.push(e.to);
     const i = inc.get(e.to)!;
     if (!i.includes(e.from)) i.push(e.from);
+    inCalls.get(e.to)!.push({
+      from: e.from,
+      line: e.callOrder?.line ?? Number.MAX_SAFE_INTEGER,
+      col: e.callOrder?.col ?? Number.MAX_SAFE_INTEGER,
+    });
   }
   for (const id of ids) {
     out.get(id)!.sort((a, b) => cmpStr(labelOf(a), labelOf(b)) || cmpStr(a, b));
@@ -272,21 +279,30 @@ export function computeLayout(vm: ViewModel): GraphLayout {
   for (let L = 0; L <= maxLayer; L++) {
     const layerUnits = units.filter((u) => u.primaryLayer === L);
     const plans = layerUnits.map((u) => {
-      const predRows: number[] = [];
+      const preds: { row: number; line: number; col: number }[] = [];
       for (const m of u.members) {
-        for (const p of inc.get(m) ?? []) {
-          if (u.members.includes(p)) continue;
-          const pp = placed.get(p);
-          if (pp && pp.layer <= L) predRows.push(pp.row);
+        for (const ec of inCalls.get(m) ?? []) {
+          if (u.members.includes(ec.from)) continue;
+          const pp = placed.get(ec.from);
+          if (pp && pp.layer <= L) preds.push({ row: pp.row, line: ec.line, col: ec.col });
         }
       }
-      predRows.sort((a, b) => a - b);
-      const desired = predRows.length ? predRows[Math.floor(predRows.length / 2)] : 0;
-      return { u, desired };
+      preds.sort((a, b) => a.row - b.row || a.line - b.line || a.col - b.col);
+      const mid = preds.length ? preds[Math.floor(preds.length / 2)] : null;
+      const desired = mid ? mid.row : 0;
+      return {
+        u,
+        desired,
+        callLine: mid ? mid.line : Number.MAX_SAFE_INTEGER,
+        callCol: mid ? mid.col : Number.MAX_SAFE_INTEGER,
+      };
     });
+    // 同一层级内：先贴近调用方所在行；共享同一调用方时按调用点先后（源码行列）自上而下排列
     plans.sort(
       (a, b) =>
         a.desired - b.desired ||
+        a.callLine - b.callLine ||
+        a.callCol - b.callCol ||
         cmpStr(labelOf(a.u.members[0]), labelOf(b.u.members[0])) ||
         cmpStr(a.u.members[0], b.u.members[0]),
     );

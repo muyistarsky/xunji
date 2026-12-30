@@ -30,10 +30,21 @@ const GROUP_ORDER: BranchOption['kind'][] = ['local', 'head', 'remote'];
 export function BranchPicker(props: BranchPickerProps) {
   const { value, options, disabled, invalid, launchKey, pickerKey, placeholder, emptyText, onChange } = props;
   const [open, setOpen] = useState(false);
+  const [dropUp, setDropUp] = useState(false);
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+
+  const updatePlacement = (): void => {
+    const el = inputRef.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    const below = window.innerHeight - r.bottom;
+    const above = r.top;
+    // 下方空间不足且上方更宽裕时向上展开，避免菜单被视口或容器裁切
+    setDropUp(below < 220 && above > below);
+  };
 
   const filteredGroups = useMemo(() => {
     const out: { kind: BranchOption['kind']; list: BranchOption[] }[] = [];
@@ -69,11 +80,23 @@ export function BranchPicker(props: BranchPickerProps) {
   }, [disabled]);
 
   useEffect(() => {
+    if (!open) return;
+    const onReposition = (): void => updatePlacement();
+    window.addEventListener('resize', onReposition);
+    window.addEventListener('scroll', onReposition, true);
+    return () => {
+      window.removeEventListener('resize', onReposition);
+      window.removeEventListener('scroll', onReposition, true);
+    };
+  }, [open]);
+
+  useEffect(() => {
     if (activeIndex >= flat.length) setActiveIndex(flat.length > 0 ? flat.length - 1 : 0);
   }, [activeIndex, flat.length]);
 
   const openMenu = (): void => {
     if (disabled) return;
+    updatePlacement();
     setOpen(true);
     setQuery('');
     setActiveIndex(Math.max(0, options.findIndex((b) => b.name === value)));
@@ -155,7 +178,7 @@ export function BranchPicker(props: BranchPickerProps) {
         onKeyDown={onKeyDown}
       />
       {open && !disabled && (
-        <div className="branch-menu" id={menuId} role="listbox" aria-label="分支列表">
+        <div className={`branch-menu${dropUp ? ' is-up' : ''}`} id={menuId} role="listbox" aria-label="分支列表">
           {flat.length === 0 ? (
             <div className="branch-menu-empty">没有匹配“{query}”的分支</div>
           ) : (

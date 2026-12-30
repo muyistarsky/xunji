@@ -255,6 +255,8 @@ export interface ViewModelEdge {
   siteChanged: boolean;
   strategies: string[];
   candidateCount?: number;
+  /** 调用点在源码中的位置（优先 head 快照，其次 base），用于同层节点按调用顺序排列。 */
+  callOrder?: { line: number; col: number };
 }
 
 export interface EntryGroup {

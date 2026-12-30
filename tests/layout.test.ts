@@ -121,6 +121,65 @@ function fakeVm(): ViewModel {
   } as unknown as ViewModel;
 }
 
+describe('computeLayout 同层节点按调用顺序排列', () => {
+  it('同一调用方调用的同层节点按源码调用先后自上而下排列', () => {
+    const mkNode = (id: string, display: string) => ({
+      id,
+      display,
+      changeId: '',
+      output: [],
+      input: [],
+      hiddenCallerIds: [],
+      allUpstreamExcluded: false,
+    });
+    const mkEdge = (from: string, to: string, id: string, line: number, col = 0) => ({
+      id,
+      from,
+      to,
+      state: 'existing' as const,
+      confidence: 'EXTRACTED' as const,
+      cycle: { inBase: false, inHead: false, unionOnly: false },
+      temp: false,
+      siteChanged: false,
+      strategies: [],
+      callOrder: { line, col },
+    });
+    const vm = {
+      nodes: [
+        mkNode('n:r', 'entry'),
+        mkNode('n:z', 'zzz'),
+        mkNode('n:m', 'mmm'),
+        mkNode('n:a', 'aaa'),
+      ],
+      // 源码调用顺序：zzz(10) → mmm(20) → aaa(30)，与名称字母顺序完全相反
+      edges: [
+        mkEdge('n:r', 'n:a', 'e:r-a', 30),
+        mkEdge('n:r', 'n:z', 'e:r-z', 10),
+        mkEdge('n:r', 'n:m', 'e:r-m', 20),
+      ],
+      foldBuckets: [],
+      entries: [],
+      cyclePills: [],
+      boundary: [],
+      effective: {
+        asUpstream: true,
+        asChanged: true,
+        upstreamDepth: 2,
+        expandedEntryIds: [],
+        revealedCallerIds: [],
+        revealedChangeIds: [],
+        excludedChangeIds: [],
+        expandAllEntries: false,
+      },
+    } as unknown as ViewModel;
+    const layout = computeLayout(vm);
+    const row = (id: string): number => layout.nodes.get(id)!.row;
+    expect(layout.nodes.get('n:z')!.layer).toBe(layout.nodes.get('n:a')!.layer);
+    expect(row('n:z')).toBeLessThan(row('n:m'));
+    expect(row('n:m')).toBeLessThan(row('n:a'));
+  });
+});
+
 describe('computeLayout 正交折线避让', () => {
   it('所有边路由均为正交折线且互不重合（非共用线）', () => {
     const vm = fakeVm();

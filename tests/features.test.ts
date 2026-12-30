@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { analyze, buildViewModel } from '../src/core/index.js';
 import type { AnalysisBundle, ChangeObject } from '../src/core/types.js';
 import { fuzzyFilter, fuzzyScore } from '../src/web/fuzzy.js';
+import { computeLayout } from '../src/web/layout.js';
 
 function git(cwd: string, args: string[]): string {
   return execFileSync('git', ['-C', cwd, ...args], {
@@ -215,6 +216,64 @@ describe('孤立文件聚合：同一文件多个孤立变更只展示一个，�
         isolatedByFile.set(c.path, arr);
       }
       for (const arr of isolatedByFile.values()) expect(arr).toHaveLength(1);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(data, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('链路图同层节点按调用顺序排列', () => {
+  it('同一调用方调用的同层节点按源码调用先后自上而下排列', () => {
+    const { root, data } = initRepo();
+    try {
+      const base = [
+        'package demo;',
+        'public class Service {',
+        '  public int entry(int x) { return x; }',
+        '  public int zeta(int x) { return x; }',
+        '  public int mid(int x) { return x; }',
+        '  public int alpha(int x) { return x; }',
+        '}',
+        '',
+      ].join('\n');
+      writeFile(root, 'src/demo/Service.java', base);
+      git(root, ['add', '-A']);
+      git(root, ['commit', '-qm', 'base']);
+      git(root, ['checkout', '-qb', 'feat']);
+      // 调用顺序 zeta → mid → alpha（与方法名字母顺序相反）
+      const head = [
+        'package demo;',
+        'public class Service {',
+        '  public int entry(int x) {',
+        '    int a = zeta(x);',
+        '    int b = mid(a);',
+        '    int c = alpha(b);',
+        '    return c;',
+        '  }',
+        '  public int zeta(int x) { return x + 1; }',
+        '  public int mid(int x) { return x + 2; }',
+        '  public int alpha(int x) { return x + 3; }',
+        '}',
+        '',
+      ].join('\n');
+      writeFile(root, 'src/demo/Service.java', head);
+      git(root, ['add', '-A']);
+      git(root, ['commit', '-qm', 'feat']);
+
+      const { bundle } = analyze({ repo: root, range: 'main...feat', dataDir: data });
+      const vm = buildViewModel(bundle, bundle.meta.effectiveConfig!);
+      const findNode = (name: string) => vm.nodes.find((n) => n.display === name || n.display.endsWith('.' + name))!;
+      const entry = findNode('entry');
+      const orderOf = (name: string) => vm.edges.find((e) => e.from === entry.id && e.to === findNode(name).id)?.callOrder;
+      expect(orderOf('zeta')!.line).toBeLessThan(orderOf('mid')!.line);
+      expect(orderOf('mid')!.line).toBeLessThan(orderOf('alpha')!.line);
+
+      const layout = computeLayout(vm);
+      const rowOf = (name: string) => layout.nodes.get(findNode(name).id)!.row;
+      expect(layout.nodes.get(findNode('zeta').id)!.layer).toBe(layout.nodes.get(findNode('alpha').id)!.layer);
+      expect(rowOf('zeta')).toBeLessThan(rowOf('mid'));
+      expect(rowOf('mid')).toBeLessThan(rowOf('alpha'));
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
       fs.rmSync(data, { recursive: true, force: true });

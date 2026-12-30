@@ -67,7 +67,7 @@ export function TopBar({ bundle, vm, configActive, onReset, onToggleConfig, onRe
 
       <div className="repo-context" aria-label="审查范围">
         <span className="repo-name">{meta.repo || '本地仓库'}</span>
-        <span className="repo-range">
+        <span className="repo-range" title={`${meta.baseLabel} ← ${meta.headLabel}`}>
           <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
             <circle cx="4" cy="3.5" r="1.7" stroke="currentColor" strokeWidth="1.2" />
             <circle cx="4" cy="12.5" r="1.7" stroke="currentColor" strokeWidth="1.2" />
@@ -79,7 +79,9 @@ export function TopBar({ bundle, vm, configActive, onReset, onToggleConfig, onRe
               strokeLinecap="round"
             />
           </svg>
-          {meta.baseLabel} <span className="arrow">←</span> {meta.headLabel}
+          <span className="rr-branch rr-base">{meta.baseLabel}</span>
+          <span className="arrow">←</span>
+          <span className="rr-branch rr-head">{meta.headLabel}</span>
         </span>
         <span className="repo-commits" title={`merge-base ${shortSha(meta.mergeBase)} · range ${meta.range}`}>
           {shortSha(meta.base)}..{shortSha(meta.head)}

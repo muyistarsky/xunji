@@ -62,13 +62,18 @@ button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .brand-text strong{font-size:16px;font-weight:700;letter-spacing:.04em}
 .brand-text em{font-style:normal;font-size:8px;font-weight:650;letter-spacing:.14em;color:var(--muted);text-transform:uppercase}
 .repo-context{display:flex;align-items:center;gap:8px;padding-left:14px;border-left:1px solid var(--border);min-width:0;overflow:hidden}
-.repo-name{font-weight:650;font-size:12.5px;letter-spacing:-.01em}
+.repo-name{font-weight:650;font-size:12.5px;letter-spacing:-.01em;flex-shrink:0;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .repo-range{
   display:inline-flex;align-items:center;gap:5px;font-family:var(--mono);font-size:10.5px;color:var(--ink-2);
-  background:var(--surface-2);border:1px solid var(--border);border-radius:8px;padding:4px 8px;min-width:0;
+  background:var(--surface-2);border:1px solid var(--border);border-radius:8px;padding:4px 8px;
+  min-width:0;max-width:min(520px,42vw);flex:0 1 auto;overflow:hidden;
 }
-.repo-range .arrow{color:var(--faint)}
-.repo-commits{font-family:var(--mono);font-size:10.5px;color:var(--muted)}
+.repo-range svg{flex-shrink:0}
+.repo-range .rr-branch{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:0 1 auto}
+.repo-range .rr-base{max-width:160px;flex-shrink:0}
+.repo-range .rr-head{max-width:260px}
+.repo-range .arrow{color:var(--faint);flex-shrink:0}
+.repo-commits{font-family:var(--mono);font-size:10.5px;color:var(--muted);flex-shrink:0}
 .top-spacer{flex:1 1 auto;min-width:2px}
 .summary{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--ink-2);flex-shrink:0;min-width:0;overflow:hidden}
 .summary .sum-add,.summary .sum-del{font-family:var(--mono);font-weight:650;font-size:11px}
@@ -684,7 +689,7 @@ button.rel-row:hover{background:#fff;border-color:var(--border)}
 .recent-path{font-family:var(--mono);font-size:11px;color:var(--muted);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .recent-range{
   font-family:var(--mono);font-size:10.5px;color:var(--ink-2);background:var(--surface-2);border:1px solid var(--border);
-  border-radius:6px;padding:2px 6px;flex-shrink:0;
+  border-radius:6px;padding:2px 6px;flex-shrink:0;max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
 }
 .recent-time{font-size:10.5px;color:var(--faint);flex-shrink:0;min-width:52px;text-align:right}
 .launch-foot{margin-top:24px;text-align:center;font-size:11px;line-height:1.75;color:var(--faint)}
@@ -713,7 +718,7 @@ button.rel-row:hover{background:#fff;border-color:var(--border)}
 .launch-swap:active:not(:disabled){transform:translateY(1px)}
 .launch-swap:disabled{opacity:.4;cursor:not-allowed}
 .launch-swap svg{width:15px;height:15px}
-.launch-range-note{margin:2px 0 14px;font-size:11.5px;line-height:1.65;color:var(--muted)}
+.launch-range-note{margin:2px 0 14px;font-size:11.5px;line-height:1.65;color:var(--muted);overflow-wrap:anywhere}
 .launch-range-note code{
   font-family:var(--mono);font-size:10.8px;background:rgba(28,32,41,.055);border-radius:4px;padding:1px 4px;color:var(--ink-2);
 }
@@ -762,6 +767,7 @@ button.rel-row:hover{background:#fff;border-color:var(--border)}
   position:absolute;left:0;right:0;top:calc(100% + 5px);z-index:90;max-height:290px;overflow:auto;
   background:#fff;border:1px solid var(--border-strong);border-radius:12px;box-shadow:var(--shadow-drawer);padding:6px;
 }
+.branch-menu.is-up{top:auto;bottom:calc(100% + 5px)}
 .branch-menu-empty{padding:12px 10px;font-size:11.5px;color:var(--muted);text-align:center}
 .branch-group{margin-bottom:4px}
 .branch-group:last-child{margin-bottom:0}
@@ -779,19 +785,19 @@ button.rel-row:hover{background:#fff;border-color:var(--border)}
 .btn-accent:hover{background:#E3ECFD;border-color:var(--accent)}
 .reanalyze-backdrop{
   position:fixed;inset:0;z-index:120;background:rgba(28,32,41,.38);backdrop-filter:blur(2px);
-  display:flex;align-items:center;justify-content:center;padding:20px;
+  display:flex;align-items:center;justify-content:center;padding:20px;overflow-y:auto;
 }
 .reanalyze-dialog{
-  width:min(640px,100%);max-height:calc(100vh - 40px);overflow:auto;background:var(--surface);border:1px solid var(--border);
-  border-radius:16px;box-shadow:var(--shadow-drawer);padding:20px 22px 18px;
+  width:min(640px,100%);margin:auto;overflow:visible;background:var(--surface);border:1px solid var(--border);
+  border-radius:16px;box-shadow:var(--shadow-drawer);padding:20px 22px 18px;flex-shrink:0;
 }
 .ra-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:10px}
 .ra-kicker{font-family:var(--mono);font-size:10.5px;color:var(--muted);margin-bottom:4px;word-break:break-all}
 .ra-head h3{margin:0;font-size:17px;font-weight:700;letter-spacing:-.01em}
 .ra-meta{font-size:11.5px;color:var(--muted);margin-bottom:12px}
 .ra-branch-row{margin-bottom:6px}
-.ra-note{margin-bottom:12px}
-.ra-note code{font-family:var(--mono);font-size:10.8px;background:rgba(28,32,41,.055);border-radius:4px;padding:1px 4px;color:var(--ink-2)}
+.ra-note{margin-bottom:12px;overflow-wrap:anywhere}
+.ra-note code{font-family:var(--mono);font-size:10.8px;background:rgba(28,32,41,.055);border-radius:4px;padding:1px 4px;color:var(--ink-2);overflow-wrap:anywhere}
 .ra-note.is-warn{color:var(--del);font-weight:600}
 .ra-progress{
   margin:4px 0 12px;padding:12px 14px;border:1px solid var(--accent-border);background:var(--accent-soft);border-radius:12px;

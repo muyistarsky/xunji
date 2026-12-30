@@ -689,6 +689,14 @@ export function buildViewModel(bundle: AnalysisBundle, baseConfig: EffectiveConf
       }
       candidateCount = max;
     }
+    const headEvs = e.evidence.filter((x) => x.snapshot === 'head');
+    const pool = headEvs.length > 0 ? headEvs : e.evidence;
+    let callOrder: { line: number; col: number } | undefined;
+    for (const x of pool) {
+      if (!callOrder || x.startLine < callOrder.line || (x.startLine === callOrder.line && x.startCol < callOrder.col)) {
+        callOrder = { line: x.startLine, col: x.startCol };
+      }
+    }
     return {
       id: e.id,
       from: e.from,
@@ -700,6 +708,7 @@ export function buildViewModel(bundle: AnalysisBundle, baseConfig: EffectiveConf
       siteChanged: e.siteChanged,
       strategies,
       candidateCount,
+      callOrder,
     };
   });
   visibleEdges.sort((a, b) => cmp(nodeKey(a.from), nodeKey(b.from)) || cmp(nodeKey(a.to), nodeKey(b.to)) || cmp(a.id, b.id));
